@@ -62,9 +62,11 @@
   - **Shell 阶段**
     - `initLocales()` 先于任何可见界面：语言数据是静态资源，不依赖 Host 就绪；首帧界面与启动状态文案都已是用户语言
     - 各阶段通过 `setStage(stage, message, progress)` 推进开屏进度并更新阶段文字
+    - 答复[安全模式](SafeMode.md)询问：询问是模态对话框，显示在开屏之上
     - 初始化纯前端 UI/DOM handler、基础 patch（不会做 `/api/*`）
   - **Core 阶段**
     - `await window.__TAURITAVERN_MAIN_READY__`：保证 Host 拦截器与 Rust backend readiness 就绪，失败直接传播
+    - 显示安全模式的恢复结果，然后加载 `css/user.css`
     - `/csrf-token` + 并发启动 `/api/bootstrap` 与 `/api/settings/get`
     - `initSecrets()` + `primeSecretStateSnapshot(...)` + `readSecretState()`
     - 默认 slash commands、模型/设置等核心模块初始化
@@ -106,7 +108,7 @@
 
 `/api/settings/get` 独立读取设置；`/api/bootstrap` 提供角色、群组、头像和密钥状态等启动元数据。前端并发获取，再按既有顺序应用；本次启动复用读取结果，避免重复请求。
 
-设置本体与 bootstrap 元数据都是启动必需数据；本分支继续由共同应用服务读取完整 bootstrap 快照，角色、群组、头像或密钥状态任一读取失败都返回带域上下文的错误并停止启动，不把失败伪装成空数组或默认状态。原生与 HTTP 使用同一错误规则，显示共同失败面板且不发出 `APP_READY`。这是与可跳过的单个预设文件不同的边界：损坏或重名的预设沿共享内容仓库跳过并报告可见错误，不再阻止其余设置与预设加载；读取成功的启动快照仍按原顺序应用。
+设置本体与 bootstrap 元数据都是启动必需数据；本分支继续由共同应用服务读取完整 bootstrap 快照，角色、群组、头像或密钥状态任一读取失败都返回带域上下文的错误并停止启动，不把失败伪装成空数组或默认状态。原生与 HTTP 使用同一错误规则，显示共同失败对话框且不发出 `APP_READY`。这是与可跳过的单个预设文件不同的边界：损坏或重名的预设沿共享内容仓库跳过并报告可见错误，不再阻止其余设置与预设加载；读取成功的启动快照仍按原顺序应用。
 
 ### 4.1 快速回复复用本次设置读取
 
@@ -122,7 +124,7 @@
 
 ### 4.2 统一启动失败提示
 
-启动失败只有两个出口：入口模块加载/宿主就绪失败，以及 `firstLoadInit()` 抛错。两处共用低依赖的 `src/startup-error.js`，移除开屏，显示不可关闭的独立失败页面（错误、阶段与调用栈，可复制或手动重载）。提示内容在 Shadow DOM 中渲染，不受主题与自定义 CSS 影响。复制按钮点击时才载入 clipboard bridge，避免 UI 或宿主模块加载失败时连错误提示也不可用；复制失败明确显示错误。原始启动错误仍记录，主程序失败继续抛出。
+启动失败只有两个出口：入口模块加载/宿主就绪失败，以及 `firstLoadInit()` 抛错。后端初始化失败（包括宿主设置或 iOS 策略无法读取）时，`__TAURITAVERN_MAIN_READY__` 被拒绝，走第二个出口；原生 setup 不会因用户数据在窗口出现前退出。两处共用随 `src/init.js` 预先加载的 `src/startup-error.js`：移除开屏，经启动对话框原语显示不可关闭的模态失败对话框（错误、阶段与调用栈，可复制、重新加载或进入[安全模式](SafeMode.md)）。失败展示不能依赖加载失败的模块（浏览器宿主经网络获取模块），所以复制与进入安全模式在点击时才载入 clipboard bridge 与 `safe-mode.js`，载入或执行失败都在对话框内明确显示。对话框在 Shadow DOM 中渲染，不受主题与自定义 CSS 影响。原始启动错误仍记录，主程序失败继续抛出。
 
 ---
 
@@ -196,8 +198,10 @@ Panel Runtime 会在 `APP_READY` 后安装，用于在抽屉关闭时把部分�
   - `src/script.js`：`tt:startup:shell/core/full` + `tt:startup:ready`
 - 运行时提示：
   - 开屏的阶段文字与百分比即启动状态；`APP_READY` 之后的延后工作完成（失败也不阻塞）时 `finishBootSplash()` 淡出并移除开屏，记 `tt:startup:complete`。上游 `hideLoader()` 仍可在首启引导等场景提前移除开屏。
-- `pnpm run test:browser` 构建 vendor bundle 并运行 `tests/browser/*.test.mjs`。其中 `startup-order.test.mjs` 验证 Host-ready 模块先加载时主应用仍能正常初始化、早到的事件等待应用就绪后呈现。该测试组包含在 `pnpm test` 和 `pnpm run check` 中。
-
+  - `src/startup-error.js`：启动失败对话框（见 §4.2）
+  - `src/scripts/tauri/startup/startup-dialog.js`：启动对话框原语（Shadow DOM、只能经按钮离开），失败、安全模式询问与结果共用
+  - `src/scripts/tauri/startup/safe-mode.js`：安全模式的询问、请求与结果，以及 `css/user.css` 的加载
+- `pnpm run test:browser` 构建 vendor bundle 并运行 `tests/browser/*.test.mjs`。其中 `startup-order.test.mjs` 验证 Host-ready 模块先加载时主应用仍能正常初始化、早到的事件等待应用就绪后呈现，以及启动失败时对话框显示错误且错误继续上报。该测试组包含在 `pnpm test` 和 `pnpm run check` 中。
 
 ---
 

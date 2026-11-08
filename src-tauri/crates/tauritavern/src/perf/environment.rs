@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 use tauri::{App, Manager};
 
-use crate::app::{AppState, HostEnvironment, StartupProfile};
+use crate::app::{AppState, HostEnvironment, SafeMode, StartupProfile};
 use crate::infrastructure::paths::{RuntimeMode, RuntimePaths};
 use crate::presentation::commands as c;
 use tt_adapter_extension::tools::AgentExtensionTools;
@@ -42,6 +42,7 @@ pub(super) fn mock_app(root: &Path, repo: &Path) -> Result<App<MockRuntime>, Str
         .manage(Arc::new(BundledTemplateService::new(resources.clone())))
         .invoke_handler(tauri::generate_handler![
             c::settings_commands::get_tauritavern_settings,
+            c::safe_mode_commands::get_safe_mode_prompt,
             c::bridge::get_client_version,
             c::bootstrap_commands::get_bootstrap_metadata,
             c::settings_commands::get_sillytavern_settings,
@@ -59,6 +60,11 @@ pub(super) fn mock_app(root: &Path, repo: &Path) -> Result<App<MockRuntime>, Str
             c::character_commands::get_character,
             c::chat_commands::get_chat_payload_path,
             c::agent_commands::list_active_agent_runs,
+            c::agent_session_commands::load_agent_session_profile,
+            c::agent_session_commands::list_agent_sessions,
+            c::agent_session_commands::read_agent_session,
+            c::agent_commands::read_agent_run_events,
+            c::agent_commands::list_agent_tools,
             c::world_info_commands::get_world_info,
             c::tokenizer_commands::count_openai_tokens_batch,
             c::avatar_commands::get_personas,
@@ -80,6 +86,7 @@ pub(super) fn mock_app(root: &Path, repo: &Path) -> Result<App<MockRuntime>, Str
         .map_err(|error| error.to_string())?;
 
     let runtime_paths = RuntimePaths::new(RuntimeMode::Standard, root.to_path_buf());
+    app.manage(Arc::new(SafeMode::register_launch(&runtime_paths.app_root)));
     let startup_profile =
         StartupProfile::load(&runtime_paths.data_root).map_err(|error| error.to_string())?;
     let environment = HostEnvironment {

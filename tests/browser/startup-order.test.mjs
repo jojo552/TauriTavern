@@ -24,10 +24,10 @@ try {
     const failure = new Promise(resolve => window.addEventListener('error', resolve, { once: true }));
     window.jQuery.holdReady(false);
     const { error } = await failure;
-    const panel = window.document.getElementById('tt-startup-error');
-    assert.equal(panel.getAttribute('role'), 'alert', 'A failed startup must stay visible');
-    const details = panel.shadowRoot.querySelector('pre').textContent;
-    assert.ok(details.includes(error.message), 'The panel must show the startup error');
+    const dialog = window.document.getElementById('tt-startup-error').shadowRoot.querySelector('dialog');
+    assert.equal(dialog.open, true, 'A failed startup must stay visible');
+    const details = dialog.querySelector('pre').textContent;
+    assert.ok(details.includes(error.message), 'The dialog must show the startup error');
     assert.ok(details.includes(error.stack), 'The reported error retains its stack');
     console.log('PASS: a failed startup shows its error and still reports it');
 

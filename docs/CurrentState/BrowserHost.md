@@ -15,7 +15,7 @@ HTTP 宿主在模块执行前注入并冻结 `window.__TAURITAVERN_HOST__ = { pl
 - 两种宿主复用 `init.js → tauri-main.js → bootstrapTauriMain()`、前端兼容路由、同源窗口请求 patch、扩展运行时与 `__TAURITAVERN__` API 装配。真实平台差异留在宿主能力边界，不复制路由业务。
 - 缩略图、用户文件、扩展资源与用户 CSS 共用 `HostResourceService`，保持真实子资源端点、404、条件缓存与媒体 Range 语义，不通过 DOM patch 模拟资源。
 
-启动快照的任一域读取失败会使请求失败并由前端统一显示阻断错误与重载入口；早期模块/session 初始化失败也使用这个独立于主应用的面板。不返回无区分的空数据，也不依赖服务器日志代替用户反馈。
+启动快照的任一域读取失败会使请求失败并由前端统一显示启动失败对话框；早期模块/session 初始化失败也使用这个随 `init.js` 预先加载、不依赖主应用的对话框（见 [启动流程](StartupOptimization.md) §4.2）。不返回无区分的空数据，也不依赖服务器日志代替用户反馈。
 
 ## 2. 认证、页面 session 与 CSRF
 
@@ -162,6 +162,7 @@ Session 的内置只读知识随发布包的 `resources/default/skills/` 交付�
 | 后端用户错误主动提示 | 共用原生 `ERROR + tauritavern::user_error` 的显式选择和既有 backend-error bridge/toastr；不依赖日志面板开关。密码保护的单用户宿主向已注册认证页面投递原始 message，不附带 structured fields，不声称多租户隔离或脱敏。普通 error/warn 与 HTTP invoke 返回失败不自动升级为 toast。队列和错误风暴边界见下文。 |
 | 内容视口布局 | `api.layout.snapshot()/subscribe()` 照常安装，基于 `visualViewport` / `innerWidth/innerHeight`；不安装原生窗口快照、窗口背景发布或移动端原生 IME glue。 |
 | 剪贴板与外链 | 使用 DOM Clipboard API 与浏览器窗口/导航规则，受安全上下文、权限、用户激活和弹窗阻止约束；不调用原生 clipboard/opener。 |
+| 安全模式 | 没有启动记录：`get_safe_mode_prompt` 恒为 `null`，不出现询问与结果；失败对话框的“进入安全模式”由未接线的 `request_safe_mode` 明确报错。见 [安全模式](SafeMode.md)。 |
 | Tauri plugin / shell 能力 | 不模拟 Tauri runtime，不支持 `plugin:*` invoke；原生数据目录选择、系统分享、托盘与原生窗口控制不能视为浏览器能力。 |
 
 后端错误通知由 [backend_errors.rs](../../src-tauri/crates/tt-server/src/backend_errors.rs) 拥有页面 pending/ready；[host.rs](../../src-tauri/crates/tt-server/src/host.rs) 在认证 session 创建时注册弱 PageBus 引用、在关闭/到期/gap 时注销。共同前端先 listen 再 ready；浏览器 ready 把首批错误入页面 SSE 并返回空数组，重复 ready 幂等，新 session 再声明，短断线只回放。首次页面 ready 前有最多 50 条 startup backlog，首个 ready 后清空；后续新页面不补播历史，没有页面时不积累离线通知。

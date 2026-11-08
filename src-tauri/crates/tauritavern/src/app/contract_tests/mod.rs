@@ -94,6 +94,7 @@ mod character;
 mod host_resources;
 mod linked_skill_lifecycle;
 mod profile_migration;
+mod safe_mode;
 mod world_info;
 
 struct AgentRuntimeFixture {

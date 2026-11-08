@@ -217,6 +217,8 @@ src-tauri/crates/tauritavern/src/
 
 这里可以触碰 `tauri::AppHandle`、window、plugin、platform API。这里不写业务用例。
 
+setup 不会因用户数据失败。宿主设置与 iOS 策略的启动快照（`app/startup_profile.rs`）在异步初始化中读取，失败经 `BackendReadiness` 显示在启动失败对话框，外壳不会在窗口出现前退出。
+
 `tt-server/src/main.rs` 负责 CLI 路径/启动快照、共享 runtime 装配、后台 worker 启停与 axum listener；浏览器宿主负责认证、页面会话、HTTP invoke/SSE、资源响应与上传/下载，不创建 WebView 或模拟 Tauri plugin。两个宿主都在就绪前初始化默认内容，并拥有任务取消与退出生命周期。
 
 ### 6.2 Composition root
@@ -344,7 +346,7 @@ adapter 是外层细节，但不是可以任意堆放的 common bucket。一个 
 - `OpenAI Settings`
 - `TextGen Settings`
 
-TauriTavern 用户数据中的私有状态放在 `_tauritavern` 下，例如 agent workspace、agent profiles、skills、prompt cache、legacy extension source metadata、LLM connections。能够授予宿主权限的安全状态不属于用户数据：自定义端点 grant 存在 `app_root/security`，不会随可切换的 `data_root`、备份或导入迁移。
+TauriTavern 用户数据中的私有状态放在 `_tauritavern` 下，例如 agent workspace、agent profiles、skills、prompt cache、legacy extension source metadata、LLM connections。能够授予宿主权限的安全状态不属于用户数据：自定义端点 grant 存在 `app_root/security`，不会随可切换的 `data_root`、备份或导入迁移。[安全模式](CurrentState/SafeMode.md)的启动记录 `app_root/safe-mode.json` 同样属于安装：setup 在读取任何用户数据之前计入本次启动，由它决定本次启动是询问还是执行安全模式。
 
 权威代码入口：
 
@@ -352,9 +354,11 @@ TauriTavern 用户数据中的私有状态放在 `_tauritavern` 下，例如 age
 - `src-tauri/crates/tt-domain/src/models/user_directory.rs`
 - 桌面数据目录选择现状见 `docs/CurrentState/DataDirectorySelection.md`
 
-设置分区与迁移归 `tt-adapter-storage-core` 的设置仓储，前端 API 保持完整设置对象。同步约定见 [Sync](CurrentState/Sync.md#独立设置范围)。
+设置分区与迁移归 `tt-adapter-storage-core` 的设置仓储，前端 API 保持完整设置对象。分区文件保存写入时的 JSON 原文：仓储只展开分区路由、修复与 Persona 用到的字段，其余内容（主要是扩展数据）按原文搬运；字节不变的文件不重写。同步约定见 [Sync](CurrentState/Sync.md#独立设置范围)。
 
-设置保存复用共享字节提交；领域层定义修复与 revision 规则，应用层协调保存、恢复及 Persona 独立确认。仓储与归档共用文件清单和修复规则，读取及归档投影不回写源数据。
+设置快照沿用上游的设置备份布局：`default-user/backups/settings_<handle>_<时间>.json`，保留最新 50 份，与聊天备份同属 `backups` 同步数据集；旧版写在 `snapshots/` 的快照在启动时迁入。
+
+设置保存复用共享字节提交；领域层定义修复规则，应用层协调保存、恢复及 Persona 独立确认。revision 是各分区原文哈希的哈希，由仓储根据存储的文件计算，提交时只重新哈希有变化的分区；它只用来发现页面加载之后来自别处的修改。仓储与归档共用文件清单和修复规则，读取及归档投影不回写源数据。
 
 文件写入以单文件原子发布为边界，持久化写入在发布前同步文件；失败不回退为覆盖复制。具体保证见[文件系统实现](../src-tauri/crates/tt-adapter-storage-core/src/file_system.rs)。跨 adapter 不为复用文件 helper 引入仓储依赖。
 
@@ -391,7 +395,7 @@ pnpm run check:rust-boundaries
 
 ```bash
 pnpm run test:rust
-pnpm run test:perf:backend
+pnpm run test:perf
 pnpm run check:rust:dev
 cargo test --manifest-path src-tauri/Cargo.toml -p <affected-crate> <focused-test>
 ```

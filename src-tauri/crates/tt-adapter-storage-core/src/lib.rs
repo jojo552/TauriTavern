@@ -15,8 +15,9 @@ pub use bundled_resources::DirectoryBundledResources;
 pub use file_system::{DataDirectory, DataDirectoryDataRootInitializer};
 pub use repositories::{
     FileAssetRepository, FileChatRepository, FileContentRepository, FileExtensionStoreRepository,
-    FileGroupRepository, FileLlmConnectionRepository, FileMcpServerRepository,
-    FilePresetRepository, FilePromptCacheRepository, FileQuickReplyRepository,
-    FileSecretRepository, FileSettingsRepository, FileThemeRepository, FileUserDirectoryRepository,
-    FileUserEndpointGrantRepository, FileUserRepository, load_tauritavern_settings_blocking,
+    FileGroupRepository, FileLaunchRecordRepository, FileLlmConnectionRepository,
+    FileMcpServerRepository, FilePresetRepository, FilePromptCacheRepository,
+    FileQuickReplyRepository, FileSecretRepository, FileSettingsRepository, FileThemeRepository,
+    FileUserDirectoryRepository, FileUserEndpointGrantRepository, FileUserRepository,
+    load_tauritavern_settings_blocking,
 };

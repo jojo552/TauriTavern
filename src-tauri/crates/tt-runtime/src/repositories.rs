@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::{HostDependencies, RuntimeConfig};
 use tt_adapter_extension::FileExtensionRepository;
+use tt_adapter_http::HttpClientPool;
 use tt_adapter_media::{
     FileAvatarRepository, FileBackgroundRepository, FileImageMetadataRepository,
 };
@@ -9,6 +10,7 @@ use tt_adapter_provider_http::{
     HttpEmbeddingRepository, HttpProviderMetadataRepository, HttpSearxngSearchRepository,
     HttpStableDiffusionRepository, HttpTranslateRepository, HttpTtsRepository,
 };
+use tt_adapter_storage_core::commit_stage::PageGeneration;
 use tt_adapter_storage_core::{
     DataDirectory, FileAssetRepository, FileChatRepository, FileContentRepository,
     FileExtensionStoreRepository, FileGroupRepository, FileLlmConnectionRepository,
@@ -25,7 +27,8 @@ use tt_adapter_storage_userdata::{FileSkillRepository, FileSpriteRepository};
 use tt_adapter_tokenization::MiktikTokenizerRepository;
 use tt_adapter_vector::{CandleLocalEmbeddingRepository, RedbVectorRepository};
 use tt_domain::errors::DomainError;
-use tt_domain::models::settings::UserSettings;
+use tt_domain::models::settings::{TauriTavernSettings, UserSettings};
+use tt_ports::bundled_resources::BundledResources;
 use tt_ports::repositories::agent_invocation_repository::AgentInvocationRepository;
 use tt_ports::repositories::agent_profile_repository::AgentProfileRepository;
 use tt_ports::repositories::agent_profile_storage_health_repository::AgentProfileStorageHealthRepository;
@@ -119,6 +122,64 @@ pub(crate) struct Repositories {
     pub(crate) local_embedding_repository: Arc<dyn LocalEmbeddingRepository>,
 }
 
+/// The settings store. Whatever reads the data it holds runs `prepare_user_data` first.
+pub async fn settings_repository(
+    data_directory: &DataDirectory,
+    bundled_resources: Arc<dyn BundledResources>,
+    initial_tauritavern_settings: TauriTavernSettings,
+    page_generation: Arc<PageGeneration>,
+    max_commit_frame_bytes: u64,
+) -> Result<Arc<FileSettingsRepository>, DomainError> {
+    let default_user_settings: UserSettings =
+        tt_adapter_storage_core::bundled_resources::read_resource_json(
+            bundled_resources,
+            "default/content/settings.json",
+        )
+        .await?;
+    Ok(Arc::new(FileSettingsRepository::new(
+        data_directory.settings().to_path_buf(),
+        default_user_settings,
+        initial_tauritavern_settings,
+        page_generation,
+        max_commit_frame_bytes,
+    )))
+}
+
+/// Brings the user data to the current formats; whatever reads it runs this first.
+pub async fn prepare_user_data(
+    settings_repository: &FileSettingsRepository,
+    data_directory: &DataDirectory,
+) -> Result<(), DomainError> {
+    settings_repository.cleanup_orphaned_commit_staging().await;
+    settings_repository.migrate_legacy_snapshots().await;
+    // Materialize settings sections before background sync can scan the data directory.
+    settings_repository.load_user_settings().await?;
+    let user_root = data_directory.default_user().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        tt_adapter_media::persona_cards::migrate_personas(&user_root, &user_root)
+    })
+    .await
+    .map_err(|error| DomainError::InternalError(error.to_string()))?
+}
+
+pub fn avatar_repository(data_directory: &DataDirectory) -> Arc<FileAvatarRepository> {
+    Arc::new(FileAvatarRepository::new(
+        data_directory.default_user().join("User Avatars"),
+    ))
+}
+
+pub fn extension_repository(
+    data_directory: &DataDirectory,
+    http_client_pool: Arc<HttpClientPool>,
+) -> Arc<FileExtensionRepository> {
+    Arc::new(FileExtensionRepository::new(
+        data_directory.default_user().join("extensions"),
+        data_directory.global_extensions().to_path_buf(),
+        data_directory.extension_sources().to_path_buf(),
+        http_client_pool,
+    ))
+}
+
 pub(crate) async fn build(
     data_directory: &DataDirectory,
     config: &RuntimeConfig,
@@ -161,32 +222,17 @@ pub(crate) async fn build(
         data_directory.user_data().to_path_buf(),
     ));
 
-    let default_user_settings: UserSettings =
-        tt_adapter_storage_core::bundled_resources::read_resource_json(
-            dependencies.bundled_resources.clone(),
-            "default/content/settings.json",
-        )
-        .await?;
-    let avatar_repository: Arc<dyn AvatarRepository> = Arc::new(FileAvatarRepository::new(
-        default_user_dir.join("User Avatars"),
-    ));
+    let avatar_repository: Arc<dyn AvatarRepository> = avatar_repository(data_directory);
 
-    let settings_repository = Arc::new(FileSettingsRepository::new(
-        data_directory.settings().to_path_buf(),
-        default_user_settings,
+    let settings_repository = settings_repository(
+        data_directory,
+        dependencies.bundled_resources.clone(),
         config.initial_tauritavern_settings.clone(),
         page_generation.clone(),
         config.max_commit_frame_bytes,
-    ));
-    settings_repository.cleanup_orphaned_commit_staging().await;
-    // Materialize settings sections before background sync can scan the data directory.
-    settings_repository.load_user_settings().await?;
-    let persona_root = default_user_dir.clone();
-    tokio::task::spawn_blocking(move || {
-        tt_adapter_media::persona_cards::migrate_personas(&persona_root, &persona_root)
-    })
-    .await
-    .map_err(|error| DomainError::InternalError(error.to_string()))??;
+    )
+    .await?;
+    prepare_user_data(&settings_repository, data_directory).await?;
 
     let prompt_cache_repository: Arc<dyn PromptCacheRepository> = Arc::new(
         FilePromptCacheRepository::new(data_root.join("_tauritavern").join("prompt-cache")),
@@ -223,12 +269,7 @@ pub(crate) async fn build(
     ));
 
     let extension_repository: Arc<dyn ExtensionRepository> =
-        Arc::new(FileExtensionRepository::new(
-            default_user_dir.join("extensions"),
-            data_directory.global_extensions().to_path_buf(),
-            data_directory.extension_sources().to_path_buf(),
-            http_client_pool.clone(),
-        ));
+        extension_repository(data_directory, http_client_pool.clone());
 
     let extension_store_repository = Arc::new(FileExtensionStoreRepository::new(
         data_root.join("_tauritavern").join("extension-store"),

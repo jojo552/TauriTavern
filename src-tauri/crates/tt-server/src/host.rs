@@ -893,6 +893,9 @@ async fn host_command(
         "is_ready" => to_json(true),
         // The server is ready before it accepts connections.
         "wait_for_backend_ready" => to_json(()),
+        // Safe mode is entered through the native launch record; this host keeps none, so a page
+        // is never asked and requesting it stays an unsupported command.
+        "get_safe_mode_prompt" => to_json(Option::<()>::None),
         // Page console output is mirrored into the server log, as the native host mirrors it into
         // its backend log; this is the only place a browser page's errors become operator-visible.
         "devlog_get_backend_log_tail" => {

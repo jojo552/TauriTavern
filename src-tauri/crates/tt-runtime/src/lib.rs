@@ -8,6 +8,10 @@ mod cache_reconciler;
 mod repositories;
 mod services;
 
+pub use repositories::{
+    avatar_repository, extension_repository, prepare_user_data, settings_repository,
+};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

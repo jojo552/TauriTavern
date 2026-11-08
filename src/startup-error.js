@@ -1,57 +1,59 @@
+import { t } from './scripts/i18n.js';
+import { openStartupDialog } from './scripts/tauri/startup/startup-dialog.js';
 import { extractErrorText } from './tauri/main/kernel/host-error-response.js';
 
-const FAILURE_STYLE = `
-    section { max-width: 720px; margin: 0 auto; }
-    h1 { margin: 0 0 16px; font-size: 24px; }
-    pre { max-height: 50vh; overflow: auto; padding: 12px; border-radius: 6px;
-        background: #303030; font: 13px/1.5 ui-monospace, monospace;
-        white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-    .actions { display: flex; flex-wrap: wrap; gap: 12px; }
-    button { padding: 8px 16px; font: inherit; cursor: pointer; }
-    .copy-status { white-space: pre-wrap; overflow-wrap: anywhere; }
-`;
+const FAILURE_ID = 'tt-startup-error';
 
-// Available before lib.js and script.js: startup failure must not depend on the UI it failed to load.
+/**
+ * Presents a startup failure; callers still report the error.
+ *
+ * Loaded with init.js, before lib.js and script.js: presenting a failure must not depend on the
+ * modules that failed to load, which the browser host fetches over the network. Actions that need
+ * the host load it only when chosen, and their failure stays in the dialog.
+ * @param {unknown} error
+ */
 export function showStartupError(error) {
+    // Startup has stopped, so the splash no longer describes anything.
     document.getElementById('preloader')?.remove();
-    document.getElementById('tt-startup-error')?.remove();
+    document.getElementById(FAILURE_ID)?.remove();
     const stage = globalThis.__TAURITAVERN_STARTUP_STAGE__;
-    const details = [extractErrorText(error), stage && `Stage: ${stage}`, error?.stack]
+    const details = [extractErrorText(error), stage && `Stage: ${stage}`, /** @type {any} */ (error)?.stack]
         .filter(Boolean).join('\n');
-    const panel = document.createElement('section');
-    panel.id = 'tt-startup-error';
-    panel.setAttribute('role', 'alert');
-    // Page selectors outrank :host, so reset the fullscreen host inline and isolate its children.
-    panel.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;box-sizing:border-box;overflow:auto;padding:24px;background:#202020;color:#fff;font:16px/1.5 system-ui;';
-    const root = panel.attachShadow({ mode: 'open' });
-    root.innerHTML = `<style>${FAILURE_STYLE}</style><section>
-        <h1>TauriTavern could not start</h1>
-        <pre></pre>
-        <p>Startup has stopped. Resolve the error, then reload to try again.</p>
-        <div class="actions"><button type="button" name="copy">Copy details</button>
-            <button type="button" name="reload">Reload</button></div>
-        <p class="copy-status" role="status"></p>
-    </section>`;
-    root.querySelector('pre').textContent = details;
-    const copy = root.querySelector('button[name=copy]');
-    const status = root.querySelector('.copy-status');
-    copy.addEventListener('click', async () => {
-        copy.disabled = true;
-        status.textContent = '';
-        try {
-            // The clipboard bridge may depend on the failed host; load it only for this user action.
-            const { writeClipboardText } = await import('./tauri-bridge.js');
-            await writeClipboardText(details);
-            status.textContent = 'Copied!';
-        } catch (copyError) {
-            console.error('TauriTavern: Could not copy startup details:', copyError);
-            status.textContent = `Could not copy details: ${extractErrorText(copyError)}. Select the text above to copy it manually.`;
-        } finally {
-            copy.disabled = false;
-        }
-    });
-    const reload = root.querySelector('button[name=reload]');
-    reload.addEventListener('click', () => window.location.reload());
-    document.body.appendChild(panel);
-    reload.focus();
+
+    const dialog = openStartupDialog(FAILURE_ID);
+    /** @type {import('./scripts/tauri/startup/startup-dialog.js').StartupDialogContent} */
+    const content = {
+        title: t`TauriTavern could not start`,
+        description: [
+            t`Try reloading first. If it still won't start, enter safe mode, or copy the details below to report the problem.`,
+            t`If next time even this message doesn't appear, fully quit and reopen TauriTavern 5 times within 3 minutes to enter safe mode.`,
+        ].join('\n\n'),
+        details,
+        actions: [
+            {
+                name: 'copy',
+                label: t`Copy details`,
+                run: async button => {
+                    try {
+                        const { writeClipboardText } = await import('./tauri-bridge.js');
+                        await writeClipboardText(details);
+                    } catch (copyError) {
+                        dialog.show({ ...content, error: t`Couldn't copy the details: ${extractErrorText(copyError)}` });
+                        return;
+                    }
+                    button.textContent = t`Copied!`;
+                },
+            },
+            {
+                name: 'safe-mode',
+                label: t`Enter safe mode`,
+                run: () => import('./scripts/tauri/startup/safe-mode.js').then(
+                    ({ requestSafeMode }) => requestSafeMode(dialog, content),
+                    loadError => dialog.show({ ...content, error: t`Couldn't enter safe mode: ${extractErrorText(loadError)}` }),
+                ),
+            },
+            { name: 'reload', label: t`Reload`, run: () => location.reload() },
+        ],
+    };
+    dialog.show(content);
 }
