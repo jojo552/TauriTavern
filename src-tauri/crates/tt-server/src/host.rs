@@ -30,14 +30,14 @@ use tower_http::services::ServeDir;
 use tt_adapter_extension::tools::AgentExtensionTools;
 use tt_adapter_observability::devtools::{BACKEND_LOG_EVENT, BackendLogStore};
 use tt_adapter_observability::llm_api_logs::{LLM_API_LOG_EVENT, LlmApiLogStore};
-use tt_application::dto::agent_dto::{AgentRunLiveUpdateDto, AgentSubscribeRunLiveProjectionDto};
+use tt_application::dto::agent_dto::{AgentOpenRunLiveProjectionDto, AgentRunLiveUpdateDto};
 use tt_application::dto::cors_proxy_dto::CorsProxyRequestDto;
 use tt_application::dto::settings_dto::{RequestProxySettingsDto, UpdateTauriTavernSettingsDto};
 use tt_application::services::agent_runtime_service::AgentRunLivePresenter;
 use tt_application::services::bootstrap_metadata::read_bootstrap_metadata;
 use tt_application::services::bundled_template_service::BundledTemplateService;
 use tt_application::services::host_resource_service::{
-    HostResourceDeliveryCapabilities, HostResourceService,
+    HostResourceDeliveryCapabilities, HostResourceResponseBody, HostResourceService,
 };
 use tt_application::services::user_file_service::UserFileService;
 use tt_application::services::user_media_service::{
@@ -909,7 +909,7 @@ async fn page_command(
             to_json(rid)
         }
         "open_agent_run_live_projection" => {
-            let dto: AgentSubscribeRunLiveProjectionDto = arg(args, "dto")?;
+            let dto: AgentOpenRunLiveProjectionDto = arg(args, "dto")?;
             let rid = session.page.resources.add_live_projection(dto.run_id)?;
             to_json(rid)
         }
@@ -1204,13 +1204,21 @@ async fn static_or_resource(State(host): State<Arc<Host>>, request: Request) -> 
     }
     let resource_request = resource_request.body(Vec::new()).expect("copied request");
     let resources = host.host_resources.clone();
-    let delivery = HostResourceDeliveryCapabilities::new(true, false);
+    let delivery = HostResourceDeliveryCapabilities::new(true);
     let served =
         tokio::task::spawn_blocking(move || resources.try_serve(&resource_request, delivery)).await;
     match served {
         Ok(Some(response)) => {
             let (parts, body) = response.into_parts();
-            Response::from_parts(parts, Body::from(body))
+            match body {
+                HostResourceResponseBody::Bytes(bytes) => {
+                    Response::from_parts(parts, Body::from(bytes))
+                }
+                HostResourceResponseBody::Stream(_) => CommandError::InternalServerError(
+                    "Unexpected streamed host resource body".into(),
+                )
+                .into_response(),
+            }
         }
         Ok(None) => {
             let request = Request::from_parts(parts, Body::empty());

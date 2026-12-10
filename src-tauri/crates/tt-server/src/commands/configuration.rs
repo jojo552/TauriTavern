@@ -120,10 +120,11 @@ pub(super) async fn dispatch(
                 )
                 .await?,
         ),
-        "save_theme" => {
-            let dto: SaveThemeDto = a.required("dto")?;
-            json(s.theme_service.save_theme(&dto.name, dto.data).await?)
-        }
+        "save_theme" => json(
+            s.theme_service
+                .save_theme(&a.required::<String>("json")?)
+                .await?,
+        ),
         "delete_theme" => {
             let dto: DeleteThemeDto = a.required("dto")?;
             json(s.theme_service.delete_theme(&dto.name).await?)

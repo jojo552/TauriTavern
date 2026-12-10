@@ -273,7 +273,7 @@ pub(super) async fn dispatch(
                     &file()?,
                     &namespace()?,
                     &key()?,
-                    a.required("value")?,
+                    &a.required::<String>("value_json")?,
                 )
                 .await?,
         ),
@@ -284,7 +284,7 @@ pub(super) async fn dispatch(
                     &file()?,
                     &namespace()?,
                     &key()?,
-                    a.required("value")?,
+                    &a.required::<String>("value_json")?,
                 )
                 .await?,
         ),
@@ -336,7 +336,12 @@ pub(super) async fn dispatch(
         ),
         "set_group_chat_store_json" => json(
             s.group_chat_service
-                .set_group_chat_store_json(&chat()?, &namespace()?, &key()?, a.required("value")?)
+                .set_group_chat_store_json(
+                    &chat()?,
+                    &namespace()?,
+                    &key()?,
+                    &a.required::<String>("value_json")?,
+                )
                 .await?,
         ),
         "update_group_chat_store_json" => json(
@@ -345,7 +350,7 @@ pub(super) async fn dispatch(
                     &chat()?,
                     &namespace()?,
                     &key()?,
-                    a.required("value")?,
+                    &a.required::<String>("value_json")?,
                 )
                 .await?,
         ),
