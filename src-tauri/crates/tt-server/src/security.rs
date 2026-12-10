@@ -372,6 +372,17 @@ impl Security {
         self.expired_sessions_at(None)
     }
 
+    pub fn active_page_buses(&self) -> Vec<Arc<crate::events::PageBus>> {
+        let registry = self.registry.lock().expect("security registry poisoned");
+        let now = Instant::now();
+        registry
+            .sessions
+            .values()
+            .filter(|session| session.active_at(now))
+            .map(|session| session.page.bus.clone())
+            .collect()
+    }
+
     fn expired_sessions_at(&self, now: Option<Instant>) -> Vec<Arc<Session>> {
         let mut registry = self.registry.lock().expect("security registry poisoned");
         let now = now.unwrap_or_else(Instant::now);

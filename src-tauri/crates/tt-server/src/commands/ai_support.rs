@@ -13,16 +13,19 @@ use tt_application::dto::llm_connection_dto::{
     SaveLlmConnectionDto,
 };
 use tt_application::dto::searxng_search_dto::SearxngSearchRequestDto;
+use tt_application::dto::vector_dto::VectorRouteRequestDto;
 use tt_runtime::CoreServices;
 
 use super::args::Args;
 use super::{json, unsupported};
+use crate::ai::ensure_endpoint_granted;
 use crate::error::CommandError;
 use crate::host::Host;
 
 const COMMANDS: &[&str] = &[
     "count_openai_tokens_batch",
     "count_openai_token_prefixes",
+    "count_text_tokens",
     "encode_tokens",
     "decode_tokens",
     "build_openai_logit_bias",
@@ -30,13 +33,12 @@ const COMMANDS: &[&str] = &[
     "load_llm_connection",
     "save_llm_connection",
     "delete_llm_connection",
+    "get_openrouter_providers",
     "get_openrouter_model_providers",
     "get_openrouter_credits",
+    "exchange_openrouter_code",
     "get_nanogpt_model_providers",
     "get_nanogpt_credits",
-    "get_siliconflow_embedding_models",
-    "get_workers_ai_embedding_models",
-    "get_workers_ai_multimodal_models",
     "translate_text",
     "tts_handle",
     "vector_handle",
@@ -87,6 +89,11 @@ pub(super) async fn dispatch(
                 .count_openai_token_prefixes(a.required("dto")?)
                 .await?,
         ),
+        "count_text_tokens" => json(
+            s.tokenization_service
+                .count_text_tokens(a.required("dto")?)
+                .await?,
+        ),
         "encode_tokens" => json(
             s.tokenization_service
                 .encode_tokens(a.required("dto")?)
@@ -132,64 +139,70 @@ pub(super) async fn dispatch(
             )
         }
 
+        "get_openrouter_providers" => {
+            json(s.provider_metadata_service.openrouter_providers().await?)
+        }
         "get_openrouter_model_providers" => json(
             s.provider_metadata_service
                 .openrouter_model_providers(a.required("dto")?)
                 .await?,
         ),
         "get_openrouter_credits" => json(s.provider_metadata_service.openrouter_credits().await?),
+        "exchange_openrouter_code" => json(
+            s.provider_metadata_service
+                .exchange_openrouter_code(a.required("dto")?)
+                .await?,
+        ),
         "get_nanogpt_model_providers" => json(
             s.provider_metadata_service
                 .nanogpt_model_providers(a.required("dto")?)
                 .await?,
         ),
         "get_nanogpt_credits" => json(s.provider_metadata_service.nanogpt_credits().await?),
-        "get_siliconflow_embedding_models" => json(
-            s.provider_metadata_service
-                .siliconflow_embedding_models(a.required("dto")?)
-                .await?,
-        ),
-        "get_workers_ai_embedding_models" => json(
-            s.provider_metadata_service
-                .workers_ai_embedding_models(a.required("dto")?)
-                .await?,
-        ),
-        "get_workers_ai_multimodal_models" => json(
-            s.provider_metadata_service
-                .workers_ai_multimodal_models(a.required("dto")?)
-                .await?,
-        ),
 
-        "translate_text" => json(
-            s.translate_service
-                .translate(&a.required::<String>("provider")?, a.required("body")?)
-                .await?,
-        ),
-        "tts_handle" => json(
-            s.tts_service
-                .handle_request(a.required("path")?, a.required("body")?)
-                .await?,
-        ),
-        "vector_handle" => json(
-            s.vector_service
-                .handle_request(&a.required::<String>("path")?, a.required("request")?)
-                .await?,
-        ),
-        "sd_handle" => json(
-            s.stable_diffusion_service
-                .handle_request(&request_id(a)?, a.required("path")?, a.required("body")?)
-                .await?,
-        ),
+        "translate_text" => {
+            let provider: String = a.required("provider")?;
+            let body: Value = a.required("body")?;
+            let endpoint = s.translate_service.resolve_user_endpoint(&provider).await?;
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
+            json(s.translate_service.translate(&provider, body).await?)
+        }
+        "tts_handle" => {
+            let path: String = a.required("path")?;
+            let body: Value = a.required("body")?;
+            let endpoint = s.tts_service.resolve_user_endpoint(&path, &body);
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
+            json(s.tts_service.handle_request(path, body).await?)
+        }
+        "vector_handle" => {
+            let path: String = a.required("path")?;
+            let request: VectorRouteRequestDto = a.required("request")?;
+            let endpoint = s.vector_service.resolve_user_endpoint(&path, &request)?;
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
+            json(s.vector_service.handle_request(&path, request).await?)
+        }
+        "sd_handle" => {
+            let id = request_id(a)?;
+            let path: String = a.required("path")?;
+            let body: Value = a.required("body")?;
+            let endpoint = s
+                .stable_diffusion_service
+                .resolve_user_endpoint(&path, &body)?;
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
+            json(
+                s.stable_diffusion_service
+                    .handle_request(&id, path, body)
+                    .await?,
+            )
+        }
         "cancel_sd_request" => {
-            s.stable_diffusion_service
-                .cancel_request(&request_id(a)?)
-                .await;
+            s.stable_diffusion_service.cancel_request(&request_id(a)?);
             json(())
         }
         "search_searxng" => {
             let dto: SearxngSearchRequestDto = a.required("dto")?;
             let request = s.searxng_search_service.prepare_request(dto)?;
-            crate::ai::ensure_endpoint_granted(s, Some(request.base_url.to_string())).await?;
+            ensure_endpoint_granted(s, Some(&request.base_url)).await?;
             json(s.searxng_search_service.search(request).await?)
         }
         "database_handle" => json(s.database_service.execute(a.required("request")?).await?),

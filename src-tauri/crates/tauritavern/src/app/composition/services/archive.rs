@@ -5,6 +5,7 @@ use tt_adapter_storage_core::DataDirectoryDataRootInitializer;
 use tt_application::services::data_archive_service::{DataArchiveJobRegistry, DataArchiveService};
 use tt_application::services::database_service::DatabaseService;
 use tt_ports::sync::DataChangeReconciler;
+use tt_runtime::prepare_imported_user_data;
 
 use super::super::HostEnvironment;
 
@@ -18,7 +19,7 @@ pub(super) fn build(
         Arc::new(DataArchiveJobRegistry::new()),
         tokio::runtime::Handle::current(),
         Arc::new(FileDataArchiveExecutor {
-            prepare_personas: tt_adapter_media::persona_cards::migrate_personas,
+            prepare_user_data: prepare_imported_user_data,
             read_personas: tt_adapter_media::persona_cards::read_personas,
         }),
         environment.data_archive_file_gateway.clone(),

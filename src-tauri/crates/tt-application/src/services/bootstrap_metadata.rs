@@ -1,6 +1,7 @@
 //! Complete startup metadata shared by native and browser hosts.
 
 use tt_domain::ios_policy::IosPolicyActivationReport;
+use tt_domain::models::text_completion_type::TextCompletionType;
 
 use crate::dto::bootstrap_dto::BootstrapMetadataDto;
 use crate::dto::group_dto::GroupDto;
@@ -51,11 +52,24 @@ pub async fn read_bootstrap_metadata(
         ))
     })?;
 
+    let available_chat_completion_sources = ios_policy
+        .capabilities
+        .llm
+        .available_chat_completion_sources()
+        .map(|source| source.key().to_string())
+        .collect();
+    let available_text_completion_types = TextCompletionType::ALL
+        .iter()
+        .map(|api_type| api_type.key().to_string())
+        .collect();
+
     Ok(BootstrapMetadataDto {
+        ios_policy: ios_policy.clone(),
+        available_chat_completion_sources,
+        available_text_completion_types,
         characters,
         groups,
         avatars,
         secret_state,
-        ios_policy: ios_policy.clone(),
     })
 }

@@ -5,15 +5,12 @@ import { createServer } from 'node:http';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { chromium } from 'playwright';
 import { frontendRoot } from '../helpers/frontend-content.mjs';
+import { CONTENT_TYPES, frontendFile } from '../helpers/frontend-server.mjs';
 import { pageData } from './dataset.mjs';
 
-const fixtureFile = fileURLToPath(new URL('../browser/web-host-fixture.mjs', import.meta.url));
-const TYPES = {
-    '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json',
-    '.png': 'image/png', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
-};
+const fixtureFile = fileURLToPath(new URL('../helpers/web-host-fixture.mjs', import.meta.url));
 
 function bootstrap() {
     const data = pageData();
@@ -155,6 +152,9 @@ const fixture = createWebHostFixture(data.settings, data.theme, data.extensions)
 fixture.chatFiles.set('review-chat', data.chat.map(record => JSON.stringify(record)).join('\\n'));
 fixture.chatFiles.set('ledger-chat', data.ledgerChat.map(record => JSON.stringify(record)).join('\\n'));
 fixture.chatFiles.set('atlas-chat', data.atlasChat.map(record => JSON.stringify(record)).join('\\n'));
+// A reload is the same user's next launch, which finds what the earlier ones wrote.
+const kept = sessionStorage.getItem('perf-host');
+if (kept) fixture.restore(JSON.parse(kept));
 const respond = (body, status = 200) => ({ status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const cards = {
     'Review.png': () => JSON.parse(fixture.backend.handle({ method: 'POST', url: '/api/characters/get', headers: {}, body: '{}' }).body),
@@ -238,8 +238,12 @@ installWebHost({
 // Host traffic as the native host sees it: the UTF-8 JSON of every command's arguments and result, with binary
 // data counted by its bytes. The trace records every call in order for the backend replay; strings the host
 // issued (session ids, revisions) become references to the result that issued them, including results that are
-// JSON documents in binary form.
-globalThis.__perfHost = { bytes: 0, recording: true, step: 'app/startup', calls: [], issued: new Map() };
+// JSON documents in binary form. Resource ids are small numbers, so only an \`open_*\` command's result, or a
+// result's \`readerId\`, issues one, and only an argument's \`rid\` refers to one.
+globalThis.__perfHost = {
+    bytes: 0, recording: true, step: 'app/startup', calls: [], issued: new Map(),
+    keep: () => sessionStorage.setItem('perf-host', JSON.stringify(fixture.snapshot())),
+};
 const utf8 = new TextEncoder();
 function hostBytes(value) {
     let binary = 0;
@@ -253,7 +257,8 @@ function hostBytes(value) {
     return (text === undefined ? 0 : utf8.encode(text).length) + binary;
 }
 const bytesOf = value => value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-const issuedToken = value => typeof value === 'string' && value.length >= 16 && /[0-9]/.test(value) && /[a-z]/i.test(value);
+const ISO_TIMESTAMP = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/;
+const issuedToken = value => typeof value === 'string' && value.length >= 16 && /[0-9]/.test(value) && /[a-z]/i.test(value) && !ISO_TIMESTAMP.test(value);
 function base64(bytes) {
     let text = '';
     for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -263,6 +268,7 @@ function traced(value, issued) {
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return { $bytes: base64(bytesOf(value)) };
     return JSON.parse(JSON.stringify(value ?? {}, (key, item) => {
         if (item instanceof ArrayBuffer || ArrayBuffer.isView(item)) return Array.from(bytesOf(item));
+        if (typeof item === 'number' && key !== 'rid') return item;
         return issued.has(item) ? { $result: issued.get(item) } : item;
     }));
 }
@@ -275,16 +281,57 @@ function parsedResult(value) {
         return undefined;
     }
 }
-function rememberIssued(issued, index, value, at = []) {
-    if (issuedToken(value) && !issued.has(value)) issued.set(value, [index, at]);
+function rememberIssued(issued, index, value, opensResource, at = []) {
+    const resourceId = typeof value === 'number' && (at.at(-1) === 'readerId' || (opensResource && !at.length));
+    if ((issuedToken(value) || resourceId) && !issued.has(value)) issued.set(value, [index, at]);
     else if (value && typeof value === 'object' && !ArrayBuffer.isView(value) && !(value instanceof ArrayBuffer)) {
-        for (const [key, item] of Object.entries(value)) rememberIssued(issued, index, item, [...at, key]);
+        for (const [key, item] of Object.entries(value)) rememberIssued(issued, index, item, opensResource, [...at, key]);
     }
+}
+// The foreground Agent run that agent.perf.mjs drives through __perfAgent: event() appends to its journal,
+// project() sets the timeline projection that journal reads return, and push() sends a live projection update to
+// every open stream. Until the run ends, a forward read from the journal's last event waits for the next one, so the
+// run's event pollers wait instead of polling while the page settles; a read from past the end, as the timeline reads
+// its projection, returns at once.
+// \`runId\` satisfies \`issuedToken\` so backend replay skips every call referencing this un-replayed mock run.
+// Live projection resource ids stay clear of the Web Host's own resource ids.
+const agentRun = {
+    runId: 'run_perf_4c1e9a7b2d6f3058', events: [], projection: { foregroundInvocationIds: [], invocations: [], delegationEdges: [] },
+    waiting: [], resources: new Map(), lastRid: 1_000_000, ended: false,
+};
+const agentRunEnded = new Promise(resolve => { agentRun.end = resolve; });
+globalThis.__perfAgent = {
+    event(type, payload = {}) {
+        const seq = agentRun.events.length + 1;
+        agentRun.events.push({ seq, id: \`agent-event-\${seq}\`, runId: agentRun.runId, timestamp: '2026-01-01T00:00:00Z', level: 'info', type, payload });
+        if (['run_completed', 'run_partial_success', 'run_cancelled', 'run_failed'].includes(type)) {
+            agentRun.ended = true;
+            agentRun.end();
+        }
+        for (const wake of agentRun.waiting.splice(0)) wake();
+    },
+    project(projection) { agentRun.projection = projection; },
+    push: update => agentRun.resources.forEach(resource => resource.channel?.onmessage(update)),
+    subscribers: () => [...agentRun.resources.values()].filter(resource => resource.channel).length,
+};
+function readAgentRunEvents(dto) {
+    const after = dto.afterSeq ?? 0, before = dto.beforeSeq ?? Infinity;
+    const page = () => {
+        const events = agentRun.events.filter(event => event.seq > after && event.seq < before);
+        return {
+            events: dto.beforeSeq == null ? events.slice(0, dto.limit) : events.slice(-dto.limit),
+            ...(dto.includeTimelineProjection ? { timelineProjection: agentRun.projection } : {}),
+        };
+    };
+    if (agentRun.ended || dto.beforeSeq != null || agentRun.events.length !== after) return page();
+    return new Promise(resolve => agentRun.waiting.push(() => resolve(page())));
 }
 // Native commands the Web Host lacks, answered as the native host would.
 const { session, messages, runs } = data.assistant;
 const nativeOnly = {
-    count_openai_tokens_batch: ({ dto }) => ({ token_counts: dto.requests.map(request => Math.ceil(JSON.stringify(request.messages).length / 4)) }),
+    // A user on the latest release.
+    check_for_update: ({ channel }) => ({ has_update: false, current_version: '2.3.0', channel, release_token: null, latest_release: null }),
+    count_openai_tokens_batch: ({ dto }) => ({ token_counts: dto.requests.map(request => Math.ceil(JSON.stringify(request.messages).length / 4)), fallback: false }),
     load_agent_session_profile: () => ({ profile: null }),
     list_agent_sessions: () => ({ sessions: [session], activeRuns: [] }),
     read_agent_session({ dto }) {
@@ -294,16 +341,48 @@ const nativeOnly = {
         return { session, messages: more ? page.slice(1) : page, lastSeq: messages.length, nextBeforeSeq: more ? page[1].seq : null, activeRun: null };
     },
     read_agent_run_events({ dto }) {
+        if (dto.runId === agentRun.runId) return readAgentRunEvents(dto);
         const events = runs.find(({ run }) => run.id === dto.runId).events
             .filter(event => event.seq > (dto.afterSeq ?? 0) && event.seq < (dto.beforeSeq ?? Infinity));
         return { events: dto.beforeSeq == null ? events.slice(0, dto.limit) : events.slice(-dto.limit) };
     },
     // The catalog only fills the assistant's settings view.
     list_agent_tools: () => ({ tools: [], diagnostics: [] }),
+    // The run reads its profile for the model it binds; the default profile uses the current connection.
+    load_agent_profile: ({ dto }) => ({ profile: { id: dto.profileId } }),
+    start_agent_run({ dto }) {
+        globalThis.__perfAgent.event('run_created');
+        return { runId: agentRun.runId, workspaceId: 'workspace_perf', stableChatId: dto.stableChatId, generationType: dto.generationType, status: 'running' };
+    },
+    open_agent_run_live_projection() {
+        const rid = ++agentRun.lastRid;
+        agentRun.resources.set(rid, { channel: null, close: null });
+        return rid;
+    },
+    stream_agent_run_live_projection({ rid, channel }) {
+        const resource = agentRun.resources.get(rid);
+        channel.onmessage({ type: 'snapshot', calls: [], responses: [] });
+        resource.channel = channel;
+        return new Promise(resolve => {
+            resource.close = resolve;
+            agentRunEnded.then(resolve);
+        }).then(() => {
+            resource.channel = null;
+            return null;
+        });
+    },
+    'plugin:resources|close'(args) {
+        const resource = agentRun.resources.get(args.rid);
+        if (!resource) return webHostInvoke('plugin:resources|close', args);
+        agentRun.resources.delete(args.rid);
+        resource.close?.();
+        return null;
+    },
+    finish_agent_run_presentation: () => null,
 };
 const webHostInvoke = window.__TAURI__.core.invoke;
 const invoke = async (command, args, options) => Object.hasOwn(nativeOnly, command)
-    ? structuredClone(nativeOnly[command](args))
+    ? structuredClone(await nativeOnly[command](args))
     : webHostInvoke(command, args, options);
 window.__TAURI__.core.invoke = async (command, args, options) => {
     const host = globalThis.__perfHost;
@@ -312,9 +391,15 @@ window.__TAURI__.core.invoke = async (command, args, options) => {
     host.bytes += hostBytes(args);
     const index = host.calls.length;
     host.calls.push({ step: host.step, command, args: traced(args, host.issued), headers: traced(options?.headers, host.issued) });
-    const result = await invoke(command, args, options);
+    let result;
+    try {
+        result = await invoke(command, args, options);
+    } catch (error) {
+        host.calls[index].rejected = error instanceof Error ? error.message : JSON.stringify(error);
+        throw error;
+    }
     host.bytes += hostBytes(result);
-    rememberIssued(host.issued, index, parsedResult(result));
+    rememberIssued(host.issued, index, parsedResult(result), command.startsWith('open_'));
     return result;
 };
 </script>`;
@@ -330,8 +415,9 @@ async function serve() {
     async function resource(pathname) {
         if (pathname === '/') return { type: 'text/html', body: index };
         if (USER_DATA.test(pathname)) return pathname.endsWith('.css') ? { type: 'text/css', body: '' } : { type: 'image/png', body: EMPTY_PNG };
-        const file = pathname === '/__perf/web-host-fixture.mjs' ? fixtureFile : path.join(frontendRoot, decodeURIComponent(pathname));
-        return { type: TYPES[path.extname(file)] ?? 'application/octet-stream', body: await readFile(file) };
+        const file = pathname === '/__perf/web-host-fixture.mjs' ? fixtureFile : frontendFile(pathname);
+        if (!file) throw new Error(`No frontend file at ${pathname}`);
+        return { type: CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream', body: await readFile(file) };
     }
     const server = createServer(async (request, response) => {
         try {
@@ -370,7 +456,9 @@ function countEngineWork(events) {
         if (threads.has(thread)) threads.set(thread, threads.get(thread) + 1);
     }
     const main = [...threads].sort((a, b) => b[1] - a[1])[0][0];
-    const work = events.filter(event => event.ph === 'X' && `${event.pid}:${event.tid}` === main).sort((a, b) => a.ts - b.ts);
+    // Work shorter than a microsecond is recorded as an instant event, without a duration.
+    const work = events.filter(event => (event.ph === 'X' || event.ph === 'I') && `${event.pid}:${event.tid}` === main)
+        .sort((a, b) => a.ts - b.ts);
     const counters = {
         eventDispatches: 0, styleRecalcs: 0, forcedStyleRecalcs: 0, elementsRestyled: 0,
         layouts: 0, forcedLayouts: 0, layoutObjectsLaidOut: 0, frames: 0, compositorUpdates: 0,
@@ -418,8 +506,9 @@ function countEngineWork(events) {
 async function openFrontend({ allocations = false } = {}) {
     const quietWithinMs = allocations ? 30_000 : 5000;
     const server = await serve();
-    // Animations, including smooth scrolling, would make frame counts follow elapsed time instead of work.
-    const args = ['--disable-smooth-scrolling', '--force-prefers-reduced-motion'];
+    // Animations, including smooth scrolling, would make frame counts follow elapsed time instead of work. The page
+    // also asks for reduced motion, below.
+    const args = ['--disable-smooth-scrolling'];
     // Background compilation would let machine speed decide which allocations optimized code removes.
     if (allocations) args.push('--js-flags=--single-threaded');
     // On Linux, headless Chromium hints web fonts in full by default and rounds their glyph advances to whole
@@ -433,7 +522,9 @@ async function openFrontend({ allocations = false } = {}) {
     const browser = await chromium.launch({ args });
     // The page takes its language and time zone from the machine otherwise, and the UI translates and formats
     // dates by them.
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: 'en-US', timezoneId: 'UTC' });
+    const page = await browser.newPage({
+        viewport: { width: 1280, height: 800 }, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce',
+    });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Performance.enable');
     let frameQueue = Promise.resolve(), measuring = false, open = true;
@@ -479,14 +570,16 @@ async function openFrontend({ allocations = false } = {}) {
 
     // Waits until the main thread has idled for three frame intervals with no frame or idle callback pending; a
     // pending callback waits for a frame, which the harness issues when it issues frames. Idleness is read from
-    // outside the page, so waiting adds no page work.
+    // outside the page, so waiting adds no page work. Resolves whether the page worked while it waited.
     async function quiet() {
         const busy = async () => (await cdp.send('Performance.getMetrics')).metrics.find(metric => metric.name === 'TaskDuration').value;
         const deadline = Date.now() + quietWithinMs;
+        let worked = false;
         for (let idle = 0, last = await busy(); idle < 50;) {
             if (Date.now() > deadline) throw new Error(`The page did not go quiet within ${quietWithinMs / 1000} s`);
             await new Promise(resolve => setTimeout(resolve, 10));
             const now = await busy();
+            if (now - last >= 0.001) worked = true;
             idle = now - last < 0.001 ? idle + 10 : 0;
             last = now;
             if (idle >= 50 && await page.evaluate(() => globalThis.__perfPage.hasPendingCallbacks())) {
@@ -494,14 +587,16 @@ async function openFrontend({ allocations = false } = {}) {
                 if (harnessFrames) await issueFrame();
             }
         }
+        return worked;
     }
 
     // Once the page is quiet, runs the held timeouts, ticks the step's intervals once, lets one held response
-    // through, or issues a frame, and repeats until nothing is held and a frame draws nothing. Holding them means
-    // no work arrives after the page looks quiet.
+    // through, or issues a frame, and repeats until nothing is held and nothing has run since a frame that drew
+    // nothing. Holding them means no work arrives after the page looks quiet; timers outside steps keep real time,
+    // so their work can land while the page goes quiet and needs a frame of its own.
     async function settle() {
         for (let ticks = 0, frames = 0, drawn = true; ;) {
-            await quiet();
+            const worked = await quiet();
             if (await page.evaluate(() => globalThis.__perfPage.runPendingTimeouts()) > 0) {
                 drawn = true;
                 continue;
@@ -518,7 +613,7 @@ async function openFrontend({ allocations = false } = {}) {
                 drawn = true;
                 continue;
             }
-            if (!harnessFrames || !drawn) return;
+            if (!harnessFrames || !(drawn || worked)) return;
             if (++frames > 1000) throw new Error('Frames keep drawing');
             drawn = await issueFrame();
         }
@@ -636,11 +731,8 @@ async function openFrontend({ allocations = false } = {}) {
         }
     }
 
-    // Startup's work depends on when resources finish loading, so it records the page it produces.
-    try {
-        // index.html declares <base href="/">: with a query string, jQuery UI Tabs treats its tabs as remote and
-        // loads the whole page into a tab panel.
-        await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    async function launch(load) {
+        await load();
         // The fixture's character opens its chat, review-chat, once startup has finished.
         await page.waitForFunction(() => globalThis.__TAURITAVERN_STARTUP_STAGE__ === 'full'
             && globalThis.SillyTavern?.getContext().chatId === 'review-chat', null, { polling: 100 });
@@ -648,6 +740,20 @@ async function openFrontend({ allocations = false } = {}) {
         // the pointer starts at a fixed point.
         await page.mouse.move(1, 1);
         await settle();
+    }
+
+    // The measured launch is the user's second, which finds what the first left; the backend replays the first's
+    // host calls before it. A launch's work depends on when resources finish loading, so startup records only the page.
+    let previousLaunch;
+    try {
+        // index.html declares <base href="/">: with a query string, jQuery UI Tabs treats its tabs as remote and
+        // loads the whole page into a tab panel.
+        await launch(() => page.goto(`http://127.0.0.1:${server.address().port}/`));
+        previousLaunch = await page.evaluate(() => {
+            globalThis.__perfHost.keep();
+            return globalThis.__perfHost.calls;
+        });
+        await launch(() => page.reload());
         if (allocations) {
             await page.evaluate(() => { globalThis.__perfHost.recording = false; });
             await cdp.send('HeapProfiler.enable');
@@ -675,21 +781,36 @@ async function openFrontend({ allocations = false } = {}) {
         results,
         problems,
         chromium: browser.version(),
-        /** Every host call so far, in order, with the step it belongs to: `app/startup`, a measured step or null. */
+        previousLaunch,
+        /** The host calls since the measured launch began, in order, with the step each belongs to: `app/startup`, a
+         * measured step or null. */
         hostCalls: () => page.evaluate(() => globalThis.__perfHost.calls),
         close,
     };
 }
 
+// Scenarios share one page and its data, and run in this order. Each restores the view it changed; one that leaves
+// data the others read, as the Agent run leaves its chat and Agent mode settings, runs after them.
+const SCENARIOS = ['assistant', 'character', 'chat', 'frontend-card', 'prompt-manager', 'world-info', 'agent'];
+
 async function runScenarios(options) {
     const directory = new URL('./', import.meta.url);
+    const files = (await readdir(directory)).filter(name => name.endsWith('.perf.mjs')).sort();
+    const listed = SCENARIOS.map(name => `${name}.perf.mjs`).sort();
+    if (files.join() !== listed.join()) {
+        throw new Error(`tests/perf scenarios are ${files.join(', ')}, but SCENARIOS lists ${listed.join(', ')}`);
+    }
     const app = await openFrontend(options);
     try {
-        for (const file of (await readdir(directory)).filter(name => name.endsWith('.perf.mjs')).sort()) {
-            const { default: scenario } = await import(new URL(file, directory));
+        for (const name of SCENARIOS) {
+            const { default: scenario } = await import(new URL(`${name}.perf.mjs`, directory));
             await scenario(app);
         }
         app.calls = await app.hostCalls();
+        // The page went on down a path the native host would not have sent it.
+        for (const call of [...app.previousLaunch, ...app.calls]) {
+            if (call.rejected) app.problems.push(`The host rejected ${call.command}: ${call.rejected}`);
+        }
     } finally {
         await app.close();
     }
@@ -701,7 +822,8 @@ async function runScenarios(options) {
 
 /**
  * Runs every *.perf.mjs scenario in two sessions, one for engine work and host traffic and one for JavaScript
- * allocations. Returns each step's counters, the browser version and the first session's host calls.
+ * allocations. Returns each step's counters, the browser version, and the first session's host calls: the previous
+ * launch's and those from the measured launch on.
  */
 export async function measureFrontend() {
     const engine = await runScenarios();
@@ -711,5 +833,5 @@ export async function measureFrontend() {
         if (!allocations[step]) throw new Error(`The allocation session did not measure ${step}`);
         Object.assign(engine.results[step], allocations[step]);
     }
-    return { chromium: engine.chromium, steps: engine.results, calls: engine.calls };
+    return { chromium: engine.chromium, steps: engine.results, previousLaunch: engine.previousLaunch, calls: engine.calls };
 }

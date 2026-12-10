@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tt_ports::byte_reader::ByteReader;
 
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::dto::agent_dto::{
     AgentPruneChatPersistentStatesDto, AgentPruneChatPersistentStatesResultDto,
@@ -458,7 +459,7 @@ impl ChatService {
         &self,
         character_name: &str,
         file_name: &str,
-    ) -> Result<Value, ApplicationError> {
+    ) -> Result<Box<RawValue>, ApplicationError> {
         Ok(self
             .chat_repository
             .get_character_chat_metadata(character_name, file_name)
@@ -471,7 +472,7 @@ impl ChatService {
         file_name: &str,
         namespace: &str,
         key: &str,
-    ) -> Result<Value, ApplicationError> {
+    ) -> Result<Box<RawValue>, ApplicationError> {
         Ok(self
             .chat_repository
             .get_character_chat_store_json(character_name, file_name, namespace, key)
@@ -484,10 +485,10 @@ impl ChatService {
         file_name: &str,
         namespace: &str,
         key: &str,
-        value: Value,
+        value_json: &str,
     ) -> Result<(), ApplicationError> {
         self.chat_repository
-            .set_character_chat_store_json(character_name, file_name, namespace, key, value)
+            .set_character_chat_store_json(character_name, file_name, namespace, key, value_json)
             .await?;
         Ok(())
     }
@@ -498,10 +499,10 @@ impl ChatService {
         file_name: &str,
         namespace: &str,
         key: &str,
-        value: Value,
+        value_json: &str,
     ) -> Result<(), ApplicationError> {
         self.chat_repository
-            .update_character_chat_store_json(character_name, file_name, namespace, key, value)
+            .update_character_chat_store_json(character_name, file_name, namespace, key, value_json)
             .await?;
         Ok(())
     }
@@ -573,19 +574,6 @@ impl ChatService {
     pub async fn clear_cache(&self) -> Result<(), DomainError> {
         tracing::info!("Clearing chat cache");
         self.chat_repository.clear_cache().await
-    }
-
-    /// Get the absolute path to a character chat payload file.
-    pub async fn get_chat_payload_path(
-        &self,
-        character_name: &str,
-        file_name: &str,
-    ) -> Result<String, ApplicationError> {
-        let path = self
-            .chat_repository
-            .get_chat_payload_path(character_name, file_name)
-            .await?;
-        Ok(path.to_string_lossy().to_string())
     }
 
     pub async fn get_chat_payload(

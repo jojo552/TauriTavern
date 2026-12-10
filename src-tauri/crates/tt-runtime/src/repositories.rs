@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::{HostDependencies, RuntimeConfig};
@@ -5,18 +6,21 @@ use tt_adapter_extension::FileExtensionRepository;
 use tt_adapter_http::HttpClientPool;
 use tt_adapter_media::{
     FileAvatarRepository, FileBackgroundRepository, FileImageMetadataRepository,
+    MediaAvatarImageProcessor,
 };
 use tt_adapter_provider_http::{
-    HttpEmbeddingRepository, HttpProviderMetadataRepository, HttpSearxngSearchRepository,
-    HttpStableDiffusionRepository, HttpTranslateRepository, HttpTtsRepository,
+    HttpCorsProxyRepository, HttpEmbeddingRepository, HttpHordeRepository,
+    HttpProviderMetadataRepository, HttpSearxngSearchRepository, HttpStableDiffusionRepository,
+    HttpTranslateRepository, HttpTtsRepository,
 };
 use tt_adapter_storage_core::commit_stage::PageGeneration;
 use tt_adapter_storage_core::{
     DataDirectory, FileAssetRepository, FileChatRepository, FileContentRepository,
-    FileExtensionStoreRepository, FileGroupRepository, FileLlmConnectionRepository,
-    FileMcpServerRepository, FilePresetRepository, FilePromptCacheRepository,
-    FileQuickReplyRepository, FileSecretRepository, FileSettingsRepository, FileThemeRepository,
-    FileUserDirectoryRepository, FileUserEndpointGrantRepository, FileUserRepository,
+    FileExtensionStoreRepository, FileGrantRepository, FileGroupRepository,
+    FileLlmConnectionRepository, FileMcpServerRepository, FilePresetRepository,
+    FilePromptCacheRepository, FileQuickReplyRepository, FileSecretRepository,
+    FileSettingsRepository, FileThemeRepository, FileUserRepository,
+    validate_user_settings_blocking,
     chat_directory_identity::new_shared_chat_alias_store_for_user_dir,
 };
 use tt_adapter_storage_userdata::FileAgentProfileRepository;
@@ -27,7 +31,7 @@ use tt_adapter_storage_userdata::{FileSkillRepository, FileSpriteRepository};
 use tt_adapter_tokenization::MiktikTokenizerRepository;
 use tt_adapter_vector::{CandleLocalEmbeddingRepository, RedbVectorRepository};
 use tt_domain::errors::DomainError;
-use tt_domain::models::settings::{TauriTavernSettings, UserSettings};
+use tt_domain::models::settings::TauriTavernSettings;
 use tt_ports::bundled_resources::BundledResources;
 use tt_ports::repositories::agent_invocation_repository::AgentInvocationRepository;
 use tt_ports::repositories::agent_profile_repository::AgentProfileRepository;
@@ -43,10 +47,13 @@ use tt_ports::repositories::chat_commit_repository::ChatCommitRepository;
 use tt_ports::repositories::chat_completion_repository::ChatCompletionRepository;
 use tt_ports::repositories::chat_repository::ChatRepository;
 use tt_ports::repositories::content_repository::ContentRepository;
+use tt_ports::repositories::cors_proxy_repository::CorsProxyRepository;
 use tt_ports::repositories::extension_repository::ExtensionRepository;
 use tt_ports::repositories::extension_store_repository::ExtensionStoreRepository;
+use tt_ports::repositories::grant_repository::GrantRepository;
 use tt_ports::repositories::group_chat_repository::GroupChatRepository;
 use tt_ports::repositories::group_repository::GroupRepository;
+use tt_ports::repositories::horde_repository::HordeRepository;
 use tt_ports::repositories::image_metadata_repository::ImageMetadataRepository;
 use tt_ports::repositories::llm_connection_repository::LlmConnectionRepository;
 use tt_ports::repositories::mcp_server_repository::McpServerRepository;
@@ -60,12 +67,11 @@ use tt_ports::repositories::settings_repository::SettingsRepository;
 use tt_ports::repositories::skill_repository::SkillRepository;
 use tt_ports::repositories::sprite_repository::SpriteRepository;
 use tt_ports::repositories::stable_diffusion_repository::StableDiffusionRepository;
+use tt_ports::repositories::text_completion_repository::TextCompletionRepository;
 use tt_ports::repositories::theme_repository::ThemeRepository;
 use tt_ports::repositories::tokenizer_repository::TokenizerRepository;
 use tt_ports::repositories::translate_repository::TranslateRepository;
 use tt_ports::repositories::tts_repository::TtsRepository;
-use tt_ports::repositories::user_directory_repository::UserDirectoryRepository;
-use tt_ports::repositories::user_endpoint_grant_repository::UserEndpointGrantRepository;
 use tt_ports::repositories::user_repository::UserRepository;
 use tt_ports::repositories::vector_repository::{
     LocalEmbeddingRepository, RemoteEmbeddingRepository, VectorRepository,
@@ -83,7 +89,6 @@ pub(crate) struct Repositories {
     pub(crate) user_repository: Arc<dyn UserRepository>,
     pub(crate) settings_repository: Arc<dyn SettingsRepository>,
     pub(crate) prompt_cache_repository: Arc<dyn PromptCacheRepository>,
-    pub(crate) user_directory_repository: Arc<dyn UserDirectoryRepository>,
     pub(crate) secret_repository: Arc<dyn SecretRepository>,
     pub(crate) skill_repository: Arc<dyn SkillRepository>,
     pub(crate) sprite_repository: Arc<dyn SpriteRepository>,
@@ -106,12 +111,16 @@ pub(crate) struct Repositories {
     pub(crate) agent_invocation_repository: Arc<dyn AgentInvocationRepository>,
     pub(crate) agent_workspace_lifecycle_repository: Arc<dyn AgentWorkspaceLifecycleRepository>,
     pub(crate) llm_connection_repository: Arc<dyn LlmConnectionRepository>,
-    pub(crate) user_endpoint_grant_repository: Arc<dyn UserEndpointGrantRepository>,
+    pub(crate) user_endpoint_grant_repository: Arc<dyn GrantRepository>,
+    pub(crate) import_source_grant_repository: Arc<dyn GrantRepository>,
     pub(crate) mcp_server_repository: Arc<dyn McpServerRepository>,
     pub(crate) workspace_repository: Arc<dyn WorkspaceRepository>,
     pub(crate) chat_completion_repository: Arc<dyn ChatCompletionRepository>,
+    pub(crate) text_completion_repository: Arc<dyn TextCompletionRepository>,
+    pub(crate) horde_repository: Arc<dyn HordeRepository>,
     pub(crate) provider_metadata_repository: Arc<dyn ProviderMetadataRepository>,
     pub(crate) searxng_search_repository: Arc<dyn SearxngSearchRepository>,
+    pub(crate) cors_proxy_repository: Arc<dyn CorsProxyRepository>,
     pub(crate) tokenizer_repository: Arc<dyn TokenizerRepository>,
     pub(crate) stable_diffusion_repository: Arc<dyn StableDiffusionRepository>,
     pub(crate) translate_repository: Arc<dyn TranslateRepository>,
@@ -130,8 +139,8 @@ pub async fn settings_repository(
     page_generation: Arc<PageGeneration>,
     max_commit_frame_bytes: u64,
 ) -> Result<Arc<FileSettingsRepository>, DomainError> {
-    let default_user_settings: UserSettings =
-        tt_adapter_storage_core::bundled_resources::read_resource_json(
+    let default_user_settings =
+        tt_adapter_storage_core::bundled_resources::read_resource_document(
             bundled_resources,
             "default/content/settings.json",
         )
@@ -160,6 +169,15 @@ pub async fn prepare_user_data(
     })
     .await
     .map_err(|error| DomainError::InternalError(error.to_string()))?
+}
+
+/// Runs on an archive's staged files: settings the app could not load never replace the target's.
+pub fn prepare_imported_user_data(
+    user_root: &Path,
+    target_user_root: &Path,
+) -> Result<(), DomainError> {
+    validate_user_settings_blocking(user_root)?;
+    tt_adapter_media::persona_cards::migrate_personas(user_root, target_user_root)
 }
 
 pub fn avatar_repository(data_directory: &DataDirectory) -> Arc<FileAvatarRepository> {
@@ -210,6 +228,7 @@ pub(crate) async fn build(
             data_directory.characters().to_path_buf(),
             data_directory.chats().to_path_buf(),
             data_directory.default_avatar().to_path_buf(),
+            Arc::new(MediaAvatarImageProcessor),
             chat_aliases,
             file_chat_repository.clone(),
         ));
@@ -237,9 +256,6 @@ pub(crate) async fn build(
     let prompt_cache_repository: Arc<dyn PromptCacheRepository> = Arc::new(
         FilePromptCacheRepository::new(data_root.join("_tauritavern").join("prompt-cache")),
     );
-
-    let user_directory_repository: Arc<dyn UserDirectoryRepository> =
-        Arc::new(FileUserDirectoryRepository::new(data_root.clone()));
 
     let secret_repository: Arc<dyn SecretRepository> = Arc::new(FileSecretRepository::new(
         default_user_dir.join("secrets.json"),
@@ -318,12 +334,19 @@ pub(crate) async fn build(
     let llm_connection_repository: Arc<dyn LlmConnectionRepository> = Arc::new(
         FileLlmConnectionRepository::new(data_root.join("_tauritavern").join("llm-connections")),
     );
-    let user_endpoint_grant_repository: Arc<dyn UserEndpointGrantRepository> =
-        Arc::new(FileUserEndpointGrantRepository::new(
+    let user_endpoint_grant_repository: Arc<dyn GrantRepository> =
+        Arc::new(FileGrantRepository::new(
             config
                 .app_root
                 .join("security")
                 .join("user-endpoint-grants.json"),
+        ));
+    let import_source_grant_repository: Arc<dyn GrantRepository> =
+        Arc::new(FileGrantRepository::new(
+            config
+                .app_root
+                .join("security")
+                .join("import-source-grants.json"),
         ));
     let mcp_server_repository: Arc<dyn McpServerRepository> = Arc::new(
         FileMcpServerRepository::new(data_root.join("_tauritavern").join("mcp")),
@@ -341,11 +364,18 @@ pub(crate) async fn build(
         file_agent_repository;
 
     let chat_completion_repository = dependencies.chat_completion_repository.clone();
+    let text_completion_repository = dependencies.text_completion_repository.clone();
+    let horde_repository: Arc<dyn HordeRepository> = Arc::new(HttpHordeRepository::new(
+        http_client_pool.clone(),
+        dependencies.horde_client_agent,
+    ));
     let provider_metadata_repository: Arc<dyn ProviderMetadataRepository> = Arc::new(
         HttpProviderMetadataRepository::new(http_client_pool.clone()),
     );
     let searxng_search_repository: Arc<dyn SearxngSearchRepository> =
         Arc::new(HttpSearxngSearchRepository::new(http_client_pool.clone()));
+    let cors_proxy_repository: Arc<dyn CorsProxyRepository> =
+        Arc::new(HttpCorsProxyRepository::new(http_client_pool.clone()));
 
     let tokenizer_cache_dir = data_root.join("_cache").join("tokenizers");
     let tokenizer_repository: Arc<dyn TokenizerRepository> = Arc::new(
@@ -377,10 +407,13 @@ pub(crate) async fn build(
         vector_root.join("tauritavern-v1.redb"),
     ));
     let remote_embedding_repository: Arc<dyn RemoteEmbeddingRepository> =
-        Arc::new(HttpEmbeddingRepository::new(http_client_pool));
-    let local_embedding_repository: Arc<dyn LocalEmbeddingRepository> = Arc::new(
-        CandleLocalEmbeddingRepository::new(data_root.join("_cache").join("embedding-models")),
-    );
+        Arc::new(HttpEmbeddingRepository::new(http_client_pool.clone()));
+    let local_embedding_repository: Arc<dyn LocalEmbeddingRepository> =
+        Arc::new(CandleLocalEmbeddingRepository::new(
+            data_root.join("_cache").join("embedding-models"),
+            http_client_pool,
+            dependencies.local_model_download_events.clone(),
+        ));
 
     Ok(Repositories {
         character_repository,
@@ -391,7 +424,6 @@ pub(crate) async fn build(
         user_repository,
         settings_repository,
         prompt_cache_repository,
-        user_directory_repository,
         secret_repository,
         skill_repository,
         sprite_repository,
@@ -414,11 +446,15 @@ pub(crate) async fn build(
         agent_workspace_lifecycle_repository,
         llm_connection_repository,
         user_endpoint_grant_repository,
+        import_source_grant_repository,
         mcp_server_repository,
         workspace_repository,
         chat_completion_repository,
+        text_completion_repository,
+        horde_repository,
         provider_metadata_repository,
         searxng_search_repository,
+        cors_proxy_repository,
         tokenizer_repository,
         stable_diffusion_repository,
         translate_repository,

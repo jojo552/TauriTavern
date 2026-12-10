@@ -15,11 +15,9 @@ pub(super) fn handles(command: &str) -> bool {
             | "save_preset"
             | "delete_preset"
             | "restore_preset"
-            | "save_openai_preset"
             | "delete_openai_preset"
             | "list_presets"
             | "preset_exists"
-            | "get_preset"
             | "save_theme"
             | "delete_theme"
             | "save_quick_reply_set"
@@ -71,11 +69,11 @@ pub(super) async fn dispatch(
         }
         "save_preset" => {
             let dto: SavePresetDto = a.required("dto")?;
-            save_preset(s, dto.name, &dto.api_id, dto.preset).await
-        }
-        "save_openai_preset" => {
-            let dto: SaveOpenAIPresetDto = a.required("dto")?;
-            save_preset(s, a.required("name")?, "openai", dto.preset).await
+            nonempty_name(&dto.name)?;
+            s.preset_service
+                .save_preset(&dto.name, &preset_type(&dto.api_id)?, &dto.preset_json)
+                .await?;
+            json(SavePresetResponseDto::new(dto.name))
         }
         "delete_preset" => {
             let dto: DeletePresetDto = a.required("dto")?;
@@ -104,7 +102,7 @@ pub(super) async fn dispatch(
                     .restore_default_preset(&dto.name, &preset_type(&dto.api_id)?)
                     .await?
                 {
-                    Some(preset) => RestorePresetResponseDto::new(true, preset.data),
+                    Some(preset) => RestorePresetResponseDto::new(true, preset),
                     None => RestorePresetResponseDto::not_found(),
                 },
             )
@@ -121,15 +119,6 @@ pub(super) async fn dispatch(
                     &preset_type(&a.required::<String>("api_id")?)?,
                 )
                 .await?,
-        ),
-        "get_preset" => json(
-            s.preset_service
-                .get_preset(
-                    &a.required::<String>("name")?,
-                    &preset_type(&a.required::<String>("api_id")?)?,
-                )
-                .await?
-                .map(|preset| preset.data_with_name()),
         ),
         "save_theme" => {
             let dto: SaveThemeDto = a.required("dto")?;
@@ -271,24 +260,6 @@ fn nonempty_name(name: &str) -> Result<(), CommandError> {
     } else {
         Ok(())
     }
-}
-async fn save_preset(
-    s: &CoreServices,
-    name: String,
-    api_id: &str,
-    data: Value,
-) -> Result<Value, CommandError> {
-    nonempty_name(&name)?;
-    if data.is_null() {
-        return Err(CommandError::BadRequest(
-            "Preset data cannot be null".into(),
-        ));
-    }
-    json(
-        s.preset_service
-            .save_preset_data(name, api_id, data)
-            .await?,
-    )
 }
 async fn delete_preset(
     s: &CoreServices,

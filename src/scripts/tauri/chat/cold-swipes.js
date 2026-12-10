@@ -1,8 +1,8 @@
-import { invoke, isWebHost, hostSessionEpoch } from '../../../tauri-bridge.js';
-import { createReadableFileStreamService } from '../../../tauri/main/services/files/readable-file-stream-service.js';
+import { invoke, isWebHost, hostSessionEpoch, resourceCloseCommand } from '../../../tauri-bridge.js';
+import { createByteStreamService } from '../../../tauri/main/services/files/byte-stream-service.js';
 import { jsonlStreamToPayload } from './jsonl.js';
 
-const { createByteStream } = createReadableFileStreamService({ invoke });
+const { createByteStream } = createByteStreamService({ invoke });
 const pendingSources = new WeakMap();
 let currentSource;
 let enabled = false;
@@ -22,7 +22,7 @@ function closeSource(source) {
     if (!source) return;
     if (isWebHost() && source.epoch !== hostSessionEpoch()) return;
     // Cleanup cannot invalidate a successfully loaded chat.
-    void invoke(isWebHost() ? 'close_resource' : 'plugin:resources|close', { rid: source.id }).catch(error => {
+    void invoke(resourceCloseCommand(), { rid: source.id }).catch(error => {
         console.warn('Failed to close cold swipe source', error);
     });
 }

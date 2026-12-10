@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::dto::tts_dto::TtsRouteResponseDto;
 use crate::errors::ApplicationError;
+use tt_domain::models::endpoint_url::{HostLabel, parse_user_http_endpoint};
 use tt_domain::models::secret::SecretKeys;
 use tt_ports::repositories::secret_repository::SecretRepository;
 use tt_ports::repositories::tts_repository::{
@@ -16,7 +17,8 @@ use tt_ports::repositories::tts_repository::{
 };
 use url::Url;
 
-const MINIMAX_TTS_DEFAULT_API_HOST: &str = "https://api.minimax.io";
+const MINIMAX_API_HOST: &str = "https://api.minimax.io";
+const MINIMAX_API_HOST_CN: &str = "https://api.minimaxi.com";
 const GOOGLE_AI_STUDIO_API: &str = "https://generativelanguage.googleapis.com";
 const VOLCENGINE_TTS_ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
 
@@ -36,6 +38,16 @@ impl TtsService {
         }
     }
 
+    /// Endpoint parse errors are reported as HTTP 400 by `handle_request`.
+    pub fn resolve_user_endpoint(&self, path: &str, body: &Value) -> Option<Url> {
+        match normalize_path(path).as_str() {
+            "openai/custom/generate-voice" => compatible_endpoint(body).ok(),
+            "google/generate-native-tts" => gemini_reverse_proxy(body).and_then(Result::ok),
+            "volcengine/generate-voice" => volcengine_user_endpoint(body).and_then(Result::ok),
+            _ => None,
+        }
+    }
+
     pub async fn handle_request(
         &self,
         path: String,
@@ -46,8 +58,9 @@ impl TtsService {
                 let Some(api_key) = self.read_secret(SecretKeys::AZURE_TTS).await? else {
                     return Ok(text_response(403, "Azure TTS API key is required").into());
                 };
-                let Some(region) = optional_string(&body, "region") else {
-                    return Ok(text_response(400, "Azure TTS region is required").into());
+                let region = match azure_region(&body) {
+                    Ok(region) => region,
+                    Err(response) => return Ok(response.into()),
                 };
                 TtsRequest::Azure(AzureTtsRequest::List { api_key, region })
             }
@@ -55,8 +68,9 @@ impl TtsService {
                 let Some(api_key) = self.read_secret(SecretKeys::AZURE_TTS).await? else {
                     return Ok(text_response(403, "Azure TTS API key is required").into());
                 };
-                let Some(region) = optional_string(&body, "region") else {
-                    return Ok(text_response(400, "Azure TTS region is required").into());
+                let region = match azure_region(&body) {
+                    Ok(region) => region,
+                    Err(response) => return Ok(response.into()),
                 };
                 let Some(text) = optional_content(&body, "text") else {
                     return Ok(text_response(400, "No text provided").into());
@@ -97,21 +111,25 @@ impl TtsService {
                     return Ok(json_error_response(400, "No Google TTS model provided").into());
                 };
 
-                let (base_url, api_key) =
-                    if let Some(base_url) = optional_string(&body, "reverse_proxy") {
-                        (
-                            base_url,
+                let (base_url, api_key, user_configured_endpoint) =
+                    match gemini_reverse_proxy(&body) {
+                        Some(Ok(proxy)) => (
+                            proxy.into(),
                             optional_content(&body, "proxy_password").unwrap_or_default(),
-                        )
-                    } else {
-                        let Some(api_key) = self.read_secret(SecretKeys::MAKERSUITE).await? else {
-                            return Ok(json_error_response(
-                                400,
-                                "Google AI Studio API key is required",
-                            )
-                            .into());
-                        };
-                        (GOOGLE_AI_STUDIO_API.to_string(), api_key)
+                            true,
+                        ),
+                        Some(Err(response)) => return Ok(response.into()),
+                        None => {
+                            let Some(api_key) = self.read_secret(SecretKeys::MAKERSUITE).await?
+                            else {
+                                return Ok(json_error_response(
+                                    400,
+                                    "Google AI Studio API key is required",
+                                )
+                                .into());
+                            };
+                            (GOOGLE_AI_STUDIO_API.to_string(), api_key, false)
+                        }
                     };
 
                 TtsRequest::GoogleGemini(GoogleGeminiTtsRequest::Generate {
@@ -119,6 +137,7 @@ impl TtsService {
                     voice,
                     model,
                     base_url,
+                    user_configured_endpoint,
                     api_key,
                 })
             }
@@ -152,18 +171,9 @@ impl TtsService {
                 })
             }
             "openai/custom/generate-voice" => {
-                let Some(endpoint) = optional_string(&body, "provider_endpoint") else {
-                    return Ok(text_response(400, "Provider endpoint is required").into());
-                };
-                let endpoint = match Url::parse(&endpoint) {
+                let endpoint = match compatible_endpoint(&body) {
                     Ok(endpoint) => endpoint,
-                    Err(error) => {
-                        return Ok(text_response(
-                            400,
-                            format!("Invalid provider endpoint: {error}"),
-                        )
-                        .into());
-                    }
+                    Err(response) => return Ok(response.into()),
                 };
                 TtsRequest::OpenAi(OpenAiTtsRequest::CompatibleGenerate {
                     api_key: self.read_secret(SecretKeys::CUSTOM_OPENAI_TTS).await?,
@@ -309,14 +319,17 @@ impl TtsService {
                 let Some(voice_speaker) = optional_string(&body, "voice_speaker") else {
                     return Ok(text_response(400, "Volcengine voice speaker is required").into());
                 };
+                let (provider_endpoint, user_configured_endpoint) =
+                    match volcengine_user_endpoint(&body) {
+                        Some(Ok(endpoint)) => (endpoint.into(), true),
+                        Some(Err(response)) => return Ok(response.into()),
+                        None => (VOLCENGINE_TTS_ENDPOINT.to_string(), false),
+                    };
                 TtsRequest::Volcengine(VolcengineTtsRequest {
                     app_id,
                     access_key,
-                    provider_endpoint: string_or_default(
-                        &body,
-                        "provider_endpoint",
-                        VOLCENGINE_TTS_ENDPOINT,
-                    ),
+                    provider_endpoint,
+                    user_configured_endpoint,
                     resource_id,
                     text,
                     voice_speaker,
@@ -402,10 +415,10 @@ impl TtsService {
                     return Ok(json_error_response(400, "No MiniMax voice provided").into());
                 }
 
-                let api_host = string_or_default(&body, "apiHost", MINIMAX_TTS_DEFAULT_API_HOST)
-                    .trim()
-                    .trim_end_matches('/')
-                    .to_string();
+                let api_host = match minimax_api_host(&body) {
+                    Ok(api_host) => api_host.to_string(),
+                    Err(response) => return Ok(response.into()),
+                };
                 let Some(speed) = finite_f64_or_default(&body, "speed", 1.0) else {
                     return Ok(json_error_response(400, "MiniMax speed must be a number").into());
                 };
@@ -603,6 +616,56 @@ fn finite_f64_or_default(body: &Value, key: &str, default: f64) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
+fn provider_endpoint(body: &Value) -> Option<Result<Url, TtsRouteResponse>> {
+    let endpoint = optional_string(body, "provider_endpoint")?;
+    Some(
+        Url::parse(&endpoint)
+            .map_err(|error| text_response(400, format!("Invalid provider endpoint: {error}"))),
+    )
+}
+
+fn compatible_endpoint(body: &Value) -> Result<Url, TtsRouteResponse> {
+    provider_endpoint(body)
+        .unwrap_or_else(|| Err(text_response(400, "Provider endpoint is required")))
+}
+
+/// `None` is the built-in endpoint: the page named it, or named none.
+fn volcengine_user_endpoint(body: &Value) -> Option<Result<Url, TtsRouteResponse>> {
+    match provider_endpoint(body)? {
+        Ok(endpoint) if endpoint.as_str() == VOLCENGINE_TTS_ENDPOINT => None,
+        endpoint => Some(endpoint),
+    }
+}
+
+/// Shares the reverse proxy of Google AI Studio chat, and its normalization.
+fn gemini_reverse_proxy(body: &Value) -> Option<Result<Url, TtsRouteResponse>> {
+    let proxy = optional_string(body, "reverse_proxy")?;
+    Some(
+        parse_user_http_endpoint(&proxy)
+            .map_err(|error| json_error_response(400, error.to_string())),
+    )
+}
+
+fn azure_region(body: &Value) -> Result<HostLabel, TtsRouteResponse> {
+    let Some(region) = optional_string(body, "region") else {
+        return Err(text_response(400, "Azure TTS region is required"));
+    };
+    HostLabel::parse("Azure TTS region", &region)
+        .map_err(|error| text_response(400, error.to_string()))
+}
+
+fn minimax_api_host(body: &Value) -> Result<&'static str, TtsRouteResponse> {
+    let api_host = optional_string(body, "apiHost");
+    match api_host.as_deref().map(|host| host.trim_end_matches('/')) {
+        None | Some(MINIMAX_API_HOST) => Ok(MINIMAX_API_HOST),
+        Some(MINIMAX_API_HOST_CN) => Ok(MINIMAX_API_HOST_CN),
+        Some(other) => Err(json_error_response(
+            400,
+            format!("Unsupported MiniMax API host: {other}"),
+        )),
+    }
+}
+
 fn minimax_pitch(body: &Value) -> Option<i64> {
     let pitch = finite_f64_or_default(body, "pitch", 0.0)?;
     (pitch.fract() == 0.0).then_some(pitch as i64)
@@ -612,7 +675,7 @@ fn minimax_pitch(body: &Value) -> Option<i64> {
 mod tests {
     use serde_json::json;
 
-    use super::minimax_pitch;
+    use super::{VOLCENGINE_TTS_ENDPOINT, minimax_pitch, volcengine_user_endpoint};
 
     #[test]
     fn minimax_pitch_accepts_integers_without_policy_range() {
@@ -620,5 +683,22 @@ mod tests {
         assert_eq!(minimax_pitch(&json!({ "pitch": "-12" })), Some(-12));
         assert_eq!(minimax_pitch(&json!({ "pitch": 13 })), Some(13));
         assert_eq!(minimax_pitch(&json!({ "pitch": 0.5 })), None);
+    }
+
+    #[test]
+    fn volcengine_endpoint_is_built_in_unless_the_page_names_another_address() {
+        let user_endpoint = |endpoint: &str| {
+            volcengine_user_endpoint(&json!({ "provider_endpoint": endpoint })).map(|endpoint| {
+                endpoint
+                    .map(String::from)
+                    .map_err(|response| response.status)
+            })
+        };
+        let other_path = "https://openspeech.bytedance.com/api/v3/tts/bidirection";
+
+        assert_eq!(user_endpoint(""), None);
+        assert_eq!(user_endpoint(VOLCENGINE_TTS_ENDPOINT), None);
+        assert_eq!(user_endpoint(other_path), Some(Ok(other_path.to_string())));
+        assert_eq!(user_endpoint("not a url"), Some(Err(400)));
     }
 }

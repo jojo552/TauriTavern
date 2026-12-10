@@ -1,8 +1,11 @@
 // @ts-check
 
-import { createChannel } from '../../../tauri-bridge.js';
+import { createChannel, resourceCloseCommand } from '../../../tauri-bridge.js';
 
 /**
+ * Each subscription opens its own host live projection handle and streams it over its own Channel. The handle is
+ * closed once, when the subscriber unsubscribes or the stream ends; closing it ends the stream. The Channel is created
+ * only for the stream call: the host ends every Channel it receives, which unregisters its callback.
  * @param {{
  *   safeInvoke: (command: string, args?: any) => Promise<any>;
  *   channelFactory?: (onmessage: (update: any) => void) => any;
@@ -14,35 +17,55 @@ export function createAgentRunLiveSubscribe({ safeInvoke, channelFactory = creat
         if (typeof handler !== 'function') {
             throw new Error('handler is required');
         }
+        const onError = options?.onError;
 
         let active = true;
-        const channel = channelFactory((update) => {
+        /** @type {number | null} */
+        let rid = null;
+        /** @type {Promise<void> | null} */
+        let closing = null;
+        const deliver = (update) => {
             if (!active) {
                 return;
             }
             try {
                 handler(update);
             } catch (error) {
-                reportError(error, options?.onError);
+                reportError(error, onError);
             }
-        });
-        const completion = Promise.resolve(safeInvoke('subscribe_agent_run_live_projection', {
-            dto: { runId: normalizedRunId },
-            channel,
-        }));
-        // A successful return only means the host stopped producing. Updates it sent before
-        // returning may still be in flight (the browser host delivers them on a separate event
-        // stream), so they stay deliverable; the channel itself ends after the last one.
-        void completion.catch((error) => {
-            if (!active) {
-                return;
+        };
+        const close = () => {
+            closing ??= Promise.resolve(safeInvoke(resourceCloseCommand(), { rid }))
+                .then(() => undefined, error => reportError(error, onError));
+            return closing;
+        };
+
+        void (async () => {
+            try {
+                rid = await safeInvoke('open_agent_run_live_projection', { dto: { runId: normalizedRunId } });
+                if (active) {
+                    // A successful return only means the host stopped producing. Updates it sent
+                    // before returning may still be in flight (the browser host delivers them on a
+                    // separate event stream), so they stay deliverable until unsubscribe or channel-end.
+                    await safeInvoke('stream_agent_run_live_projection', { rid, channel: channelFactory(deliver) });
+                }
+            } catch (error) {
+                if (active) {
+                    active = false;
+                    reportError(error, onError);
+                }
+            } finally {
+                if (rid != null) {
+                    await close();
+                }
             }
-            active = false;
-            reportError(error, options?.onError);
-        });
+        })();
 
         return function unsubscribe() {
             active = false;
+            if (rid != null) {
+                void close();
+            }
         };
     };
 }

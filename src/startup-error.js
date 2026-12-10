@@ -1,8 +1,8 @@
 import { t } from './scripts/i18n.js';
+import { extractErrorText } from './scripts/util/command-error-utils.js';
 import { openStartupDialog } from './scripts/tauri/startup/startup-dialog.js';
-import { extractErrorText } from './tauri/main/kernel/host-error-response.js';
 
-const FAILURE_ID = 'tt-startup-error';
+const FAILURE_ID = 'tt-startup-failure';
 
 /**
  * Presents a startup failure; callers still report the error.

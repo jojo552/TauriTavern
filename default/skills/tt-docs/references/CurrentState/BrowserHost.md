@@ -44,6 +44,8 @@ HTTP 宿主在模块执行前注入并冻结 `window.__TAURITAVERN_HOST__ = { pl
 | `--username` | 登录页输入的用户名，默认 `tt`；不能为空、不能包含 `:`。 |
 | `--password-file` | **必填**，指向私有 UTF-8 密码文件；文件内容就是登录密码，不是路径本身。密码至少 20 字节，建议随机生成；只忽略文件末尾的 CR/LF 换行，不忽略空格。 |
 | `--public-origin` | **必填**，浏览器访问的精确 HTTP(S) origin，例如 `https://tt.example.org`；非标准端口也须写入，不能含路径、查询或凭据。公网访问使用 HTTPS。反向代理保留这个 Host，否则登录请求会被拒绝。 |
+| `--allow-endpoint` | 可重复传入，启动前预授权自定义端点、反向代理或 CORS 代理的目标 HTTP(S) origin（自动按 origin 规范化并存入共享 `UserGrants`）。未预授权目标不会弹窗，直接拒绝。 |
+| `--allow-import-source` | 可重复传入，启动前预授权外部导入下载来源（`ImportSourceAccessService`；内置白名单外的 URL 下载源须预授权，未授权直接拒绝）。 |
 
 Unix 上密码文件不能对 group/other 开放，建议权限 `0600`，并由服务运行账号拥有。不要放在 `web-root`、`resource-root`、用户可下载目录或 Git 仓库中；不将密码放在命令行、URL、前端代码或公开日志里。
 
@@ -120,7 +122,7 @@ Session 的内置只读知识随发布包的 `resources/default/skills/` 交付�
 
 ### 4.1 浏览器选择与 staging
 
-[file-transfer.js](../../src/web/file-transfer.js) 在用户激活内打开 DOM 文件输入框，返回标准 `File[]`；取消返回 `null`，失败或中止拒绝 Promise。角色卡、skill 与数据归档选择复用该入口；`api.characterCards.isNativePickerAvailable()` 的旧名称因兼容保留，在浏览器为 `true` 不意味着存在原生 picker。
+[file-transfer.js](../../src/web/file-transfer.js) 在用户激活内打开 DOM 文件输入框，返回标准 `File[]`；取消返回 `null`，失败或中止拒绝 Promise。角色卡、skill 与数据归档选择复用该入口；URL 内容导入经共享 `stage_content_from_url`（受 `--allow-import-source` 约束）与 `open_staged_file` 读回。
 
 角色卡 API 在两种宿主始终安装同一组方法，仅选择器因宿主不同；`adoptLorebook()` / `resolveLorebookAdoption()` 共用 invoke、缓存失效与冲突错误规范化。HTTP 命令直接委托共享角色服务，导入/替换返回同一 `{ character, lorebook }`；世界书决定带 token，过期失败不自动重放。接管与删除规则见[角色世界书](CharacterIdentityContract.md#10-角色世界书)，不保留旧 conflict 命令或独立浏览器实现。
 
@@ -158,7 +160,10 @@ Session 的内置只读知识随发布包的 `resources/default/skills/` 交付�
 | SillyTavern 纯前端扩展、共享 API 与资源端点 | 复用现有前端/共享服务；不是任意第三方扩展全部兼容的保证。Node 后端插件不支持。 |
 | TT LAN / TT-Sync / 同步自动化 | 当前 HTTP command dispatch 未接 `lan_sync_*`、`tt_sync_*`、`sync_*` 命令；原生面板仍依赖 Tauri invoke/event，不能因共享库存在就宣称浏览器可用。 |
 | 前端日志 | 本地 `api.dev.frontendLogs` 与捕获设置可用；`devlog_append_frontend_logs` 将页面日志镜像到服务端 tracing。 |
-| 后端日志与 LLM API 日志 | 与原生共用 `tt-adapter-observability` 的日志存储：后端 tracing 环形缓冲、LLM 请求记录装饰器与磁盘日志（位于 app root 下私有 `logs` 目录，与 `security` 同样拒绝与静态/数据/资源目录重叠，不被提供或归档）。tail/index/preview/raw 经共同 invoke 读取；实时流由页面声明启用，服务端为该页订阅共享广播并经其 SSE 推送，关闭面板或页面即取消，不设全局开关。订阅落后于广播容量时沿用 SSE 的 gap 协议使页面会话重置，不静默跳过条目；重置后前端重新声明仍在使用的订阅，断开期间的条目以 tail/index 补看。debug bundle 导出未接 HTTP host。 |
+| 后端日志与请求查看器（LLM API 日志） | 与原生共用 `tt-adapter-observability` 的日志存储：后端 tracing 环形缓冲、Chat/Text Completion 请求记录装饰器（`LoggingChatCompletionRepository`、`LoggingTextCompletionRepository`）与磁盘日志（位于 app root 下私有 `logs` 目录，与 `security` 同样拒绝与静态/数据/资源目录重叠，不被提供或归档）。tail/index/preview/view/raw 及 `preview_chat_completion_request` 经共同 invoke 读取；实时流由页面声明启用，服务端为该页订阅共享广播并经其 SSE 推送，关闭面板或页面即取消，不设全局开关。订阅落后于广播容量时沿用 SSE 的 gap 协议使页面会话重置，不静默跳过条目；重置后前端重新声明仍在使用的订阅，断开期间的条目以 tail/index 补看。debug bundle 导出未接 HTTP host。 |
+| 生成后端与代理 | 统一 `GenerationRuntime` 支撑 Chat Completion、Text Completion、AI Horde 与 CORS Proxy（`/proxy/*`），受 `--allow-endpoint` 与 `--allow-import-source` 约束；非流式/流式取消与统一流会话读取复用共享服务。 |
+| 生成通知 | `get_generation_notification_state` 与设置更新走服务端；权限查询、请求与通知展示在 `src/web/host.js` 映射为浏览器 Web Notification API（不支持或未授权时明确返回 `denied` 或拒绝）。 |
+| 本机安全确认门禁 | 开启密钥显示（`set_keys_exposure(true)`）与启用请求代理（`set_request_proxy(enabled: true)`）需要原生宿主本机确认，HTTP 宿主显式返回 `Unauthorized` 拒绝；关闭这两项仍允许经页面保存。 |
 | 后端用户错误主动提示 | 共用原生 `ERROR + tauritavern::user_error` 的显式选择和既有 backend-error bridge/toastr；不依赖日志面板开关。密码保护的单用户宿主向已注册认证页面投递原始 message，不附带 structured fields，不声称多租户隔离或脱敏。普通 error/warn 与 HTTP invoke 返回失败不自动升级为 toast。队列和错误风暴边界见下文。 |
 | 内容视口布局 | `api.layout.snapshot()/subscribe()` 照常安装，基于 `visualViewport` / `innerWidth/innerHeight`；不安装原生窗口快照、窗口背景发布或移动端原生 IME glue。 |
 | 剪贴板与外链 | 使用 DOM Clipboard API 与浏览器窗口/导航规则，受安全上下文、权限、用户激活和弹窗阻止约束；不调用原生 clipboard/opener。 |
@@ -173,7 +178,7 @@ Session 的内置只读知识随发布包的 `resources/default/skills/` 交付�
 
 不可用或拼错的 HTTP command 明确返回错误，不静默降级为成功。后续接入能力应复用共享服务，并保留真实宿主差异；测试结果应注明验证范围，不能由 command 已接线推导全平台通过。
 
-用户文件 upload/delete/verify 由共享 `UserMediaService` 与文件 adapter 执行，业务验证规则不在两个 host command 各维护一份；写入以同步暂存文件后原子发布为边界，不直接截断旧文件。Agent 持久状态 prune、角色重命名/删除的关联 Skill 迁移，以及预设删除的关联清理同样由已有应用用例负责。
+用户文件 upload/delete/verify 由共享 `UserFileService` 与文件 adapter 执行，业务验证规则不在两个 host command 各维护一份；写入以同步暂存文件后原子发布为边界，不直接截断旧文件。Agent 持久状态 prune、角色重命名/删除的关联 Skill 迁移，以及预设删除的关联清理同样由已有应用用例负责。
 
 启动时 canonicalize app/data/web/resource 根并验证实际 `security`、`staging`、`.data-archive` 私有目录不会被静态提供或作为用户数据归档；相对 app 根会规范化为绝对路径，`app=/state,data=/state/data` 的安全嵌套仍合法。该校验是宿主配置边界，不是对本机管理员动态替换目录的 sandbox。
 

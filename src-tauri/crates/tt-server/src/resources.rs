@@ -12,6 +12,7 @@ use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
 use tt_application::dto::chat_history_dto::{ChatHistoryLocator, CurrentCommitReason};
 use tt_application::dto::settings_dto::UserSettingsRevisionDto;
 use tt_application::dto::world_info_dto::GetWorldInfoDto;
@@ -42,9 +43,15 @@ struct Reader {
     chunk_bytes: usize,
 }
 
+pub struct LiveProjectionHandle {
+    pub run_id: String,
+    pub closed: CancellationToken,
+}
+
 enum Resource {
     Reader(Arc<Reader>),
     SwipeSource(Arc<dyn ChatSwipeSource>),
+    LiveProjection(Arc<LiveProjectionHandle>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,7 +135,7 @@ impl SessionResources {
         Ok(id)
     }
 
-    fn add_reader(
+    pub(crate) fn add_reader(
         &self,
         reader: Box<dyn ByteReader>,
         chunk_bytes: usize,
@@ -137,6 +144,22 @@ impl SessionResources {
             reader: AsyncMutex::new(reader),
             chunk_bytes,
         })))
+    }
+
+    pub(crate) fn add_live_projection(&self, run_id: String) -> Result<u32, CommandError> {
+        self.add(Resource::LiveProjection(Arc::new(LiveProjectionHandle {
+            run_id,
+            closed: CancellationToken::new(),
+        })))
+    }
+
+    pub(crate) fn live_projection(&self, rid: u32) -> Result<Arc<LiveProjectionHandle>, CommandError> {
+        match self.lock()?.resources.get(&rid) {
+            Some(Resource::LiveProjection(handle)) => Ok(handle.clone()),
+            _ => Err(CommandError::BadRequest(format!(
+                "Agent live projection {rid} is not open in this page"
+            ))),
+        }
     }
 
     fn reader(&self, rid: u32) -> Result<Arc<Reader>, CommandError> {
@@ -243,14 +266,17 @@ impl SessionResources {
             }
             "close_resource" => {
                 let rid: u32 = a.get("rid")?;
-                if self.lock()?.resources.remove(&rid).is_none() {
+                let Some(resource) = self.lock()?.resources.remove(&rid) else {
                     return Err(CommandError::BadRequest(format!(
                         "Resource {rid} is not open in this page"
                     )));
+                };
+                if let Resource::LiveProjection(handle) = resource {
+                    handle.closed.cancel();
                 }
                 json(())?
             }
-            "open_chat_reader" => {
+            "open_chat_payload_jsonl" => {
                 let reader = services
                     .chat_commit_service
                     .open_payload_jsonl(a.get("target")?, a.get("allowNotFound")?)
@@ -338,6 +364,9 @@ impl SessionResources {
                     .read_workspace_bytes(a.get("dto")?)
                     .await?,
             ),
+            "list_world_info" => ResourceReply::Bytes(
+                services.world_info_service.list_world_info().await?.bytes,
+            ),
             "get_world_info" => {
                 let dto: GetWorldInfoDto = a.get("dto")?;
                 ResourceReply::Bytes(
@@ -348,6 +377,12 @@ impl SessionResources {
                         .bytes,
                 )
             }
+            "load_settings_snapshot" => ResourceReply::Bytes(
+                services
+                    .settings_service
+                    .load_snapshot(&a.get::<String>("name")?)
+                    .await?,
+            ),
             "export_character_content" => {
                 let dto: tt_application::dto::character_dto::ExportCharacterContentDto =
                     a.get("dto")?;
@@ -547,12 +582,19 @@ impl SessionResources {
 
     /// Ends the page: later calls fail, readers drop, and unfinished commits are aborted.
     pub async fn close_all(&self, services: &CoreServices) -> Result<(), CommandError> {
-        let commits = {
+        let (resources, commits) = {
             let mut table = self.table.lock().expect("session resource table poisoned");
             table.closed = true;
-            table.resources.clear();
-            std::mem::take(&mut table.commits)
+            (
+                std::mem::take(&mut table.resources),
+                std::mem::take(&mut table.commits),
+            )
         };
+        for resource in resources.into_values() {
+            if let Resource::LiveProjection(handle) = resource {
+                handle.closed.cancel();
+            }
+        }
         let mut failure = None;
         for (id, kind) in commits {
             if let Err(error) = abort(services, kind, &id).await {

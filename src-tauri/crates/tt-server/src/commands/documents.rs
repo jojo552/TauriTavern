@@ -11,14 +11,16 @@ use serde_json::Value;
 use tt_adapter_storage_core::staged_file;
 use tt_application::dto::character_dto::{ImportCharacterDto, ReplaceCharacterDto};
 use tt_application::dto::chat_dto::{
-    ImportCharacterChatsDto, ImportGroupChatDto, RestoreCharacterChatBackupDto,
+    ImportCharacterChatsDto, ImportChatDto, ImportGroupChatDto, RestoreCharacterChatBackupDto,
     RestoreGroupChatBackupDto,
 };
 use tt_application::dto::world_info_dto::{ImportWorldInfoDto, ImportWorldInfoResponseDto};
+use tt_application::services::external_import_service::ContentKind;
 use tt_runtime::CoreServices;
 
 use super::args::Args;
 use super::{json, unsupported};
+use crate::ai::ServerImportSources;
 use crate::error::CommandError;
 use crate::files::{LARGE_UPLOAD_CHUNK_BYTES, SMALL_ASSET_UPLOAD_CHUNK_BYTES};
 use crate::host::Host;
@@ -49,9 +51,10 @@ struct StageFileFinishResult {
 }
 
 #[derive(Serialize)]
-struct StageFileFromUrlResult {
-    file_path: String,
-    mime_type: Option<String>,
+struct StagedContentResult {
+    path: String,
+    name: String,
+    kind: ContentKind,
 }
 
 pub(super) fn handles(command: &str) -> bool {
@@ -60,9 +63,10 @@ pub(super) fn handles(command: &str) -> bool {
         "stage_file_begin"
             | "stage_file_finish"
             | "stage_file_discard"
-            | "stage_file_from_url"
+            | "stage_content_from_url"
             | "import_character"
             | "replace_character"
+            | "import_chat"
             | "import_character_chats"
             | "list_chat_backups"
             | "list_chat_backup_catalog"
@@ -71,7 +75,6 @@ pub(super) fn handles(command: &str) -> bool {
             | "import_group_chat_payload"
             | "restore_group_chat_backup"
             | "import_world_info"
-            | "download_external_import_url"
     )
 }
 
@@ -116,24 +119,35 @@ pub(super) async fn dispatch(
                 .await?;
             json(host.files.discard_file(&path).await?)
         }
-        "stage_file_from_url" => {
+        "stage_content_from_url" => {
             let url: String = a.required("url")?;
-            let path = host
+            let sources = ServerImportSources(&s.import_source_access_service);
+            let download = host
                 .files
-                .create_staged_file("remote", DEFAULT_STAGING_EXTENSION)
+                .create_staged_file("content", DEFAULT_STAGING_EXTENSION)
                 .await?;
-            match s.content_service.download_external_file(&url, &path).await {
-                Ok(file) => json(StageFileFromUrlResult {
-                    file_path: path.to_string_lossy().into_owned(),
-                    mime_type: file.content_type,
-                }),
-                Err(error) => {
-                    if let Err(cleanup_error) = host.files.discard_file(&path).await {
-                        tracing::warn!(%cleanup_error, "Failed to discard incomplete remote download");
-                    }
-                    Err(error.into())
-                }
+            let result = async {
+                let content = s
+                    .content_service
+                    .download_content(&url, &download, &sources)
+                    .await?;
+                let path = download.with_extension(content.extension);
+                tokio::fs::rename(&download, &path).await.map_err(|error| {
+                    CommandError::InternalServerError(format!("Failed to stage content: {error}"))
+                })?;
+                json(StagedContentResult {
+                    path: path.to_string_lossy().into_owned(),
+                    name: content.name,
+                    kind: content.kind,
+                })
             }
+            .await;
+            if result.is_err()
+                && let Err(cleanup_error) = host.files.discard_file(&download).await
+            {
+                tracing::warn!(%cleanup_error, "Failed to discard incomplete content download");
+            }
+            result
         }
         "import_character" => {
             let mut dto: ImportCharacterDto = a.required("dto")?;
@@ -144,6 +158,11 @@ pub(super) async fn dispatch(
             let mut dto: ReplaceCharacterDto = a.required("dto")?;
             dto.file_path = staged_path_string(host, &dto.file_path).await?;
             json(s.character_service.replace_character(dto).await?)
+        }
+        "import_chat" => {
+            let mut dto: ImportChatDto = a.required("dto")?;
+            dto.file_path = staged_path_string(host, &dto.file_path).await?;
+            json(s.chat_service.import_chat(dto).await?)
         }
         "import_character_chats" => {
             let mut dto: ImportCharacterChatsDto = a.required("dto")?;
@@ -179,11 +198,6 @@ pub(super) async fn dispatch(
                 .await?;
             json(ImportWorldInfoResponseDto { name })
         }
-        "download_external_import_url" => json(
-            s.content_service
-                .download_external_import_url(&a.required::<String>("url")?)
-                .await?,
-        ),
         _ => Err(unsupported(command)),
     }
 }

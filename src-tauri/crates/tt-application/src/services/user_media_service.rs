@@ -5,16 +5,12 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Serialize;
 
-use crate::client_asset_paths::{UserDataAssetKind, parse_user_data_asset_request_path};
+use crate::client_asset_paths::{UserDataAssetKind, user_data_reference};
 use tt_domain::errors::DomainError;
 use tt_domain::models::filename::sanitize_filename;
 #[cfg(test)]
 use tt_ports::user_media::UserMediaStoreError;
 pub use tt_ports::user_media::{UserMediaEntry, UserMediaStore};
-
-#[path = "user_media_service/user_files.rs"]
-mod user_files;
-pub use user_files::UserFileUploadResult;
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "bmp", "png", "jpg", "webp", "jpeg", "jfif", "gif", "mp4", "avi", "mov", "wmv", "flv", "webm",
@@ -171,7 +167,7 @@ impl UserMediaService {
     }
 
     pub async fn delete_user_image(&self, path_or_url: &str) -> Result<(), DomainError> {
-        let relative = normalize_user_image_reference(path_or_url)?;
+        let relative = user_data_reference(path_or_url, UserDataAssetKind::UserImage)?;
         self.store
             .delete_file(&relative)
             .await
@@ -246,34 +242,6 @@ fn media_matches(mime_type: Option<&str>, media_type: u32) -> bool {
         || ((media_type & MEDIA_REQUEST_AUDIO) != 0 && mime_type.starts_with("audio/"))
 }
 
-fn normalize_user_image_reference(raw: &str) -> Result<PathBuf, DomainError> {
-    let mut value = raw.trim().to_string();
-    if value.is_empty() {
-        return Err(DomainError::InvalidData("No path specified".to_string()));
-    }
-
-    if let Ok(parsed_url) = url::Url::parse(&value) {
-        value = parsed_url.path().to_string();
-    }
-
-    let normalized = value.replace('\\', "/");
-    let normalized = if normalized.starts_with('/') {
-        normalized
-    } else {
-        format!("/{}", normalized)
-    };
-
-    let parsed = parse_user_data_asset_request_path(normalized.as_str())
-        .map_err(|_| DomainError::InvalidData("Invalid path".to_string()))?
-        .ok_or_else(|| DomainError::InvalidData("Invalid path".to_string()))?;
-
-    if parsed.kind != UserDataAssetKind::UserImage {
-        return Err(DomainError::InvalidData("Invalid path".to_string()));
-    }
-
-    Ok(parsed.relative_path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,35 +258,6 @@ mod tests {
 
     #[async_trait]
     impl UserMediaStore for FakeStore {
-        async fn write_user_file(
-            &self,
-            relative_path: &Path,
-            bytes: Vec<u8>,
-        ) -> Result<(), DomainError> {
-            self.writes
-                .lock()
-                .expect("writes lock")
-                .push((relative_path.to_owned(), bytes));
-            Ok(())
-        }
-
-        async fn delete_user_file(&self, relative_path: &Path) -> Result<(), DomainError> {
-            self.deleted
-                .lock()
-                .expect("deleted lock")
-                .push(relative_path.to_owned());
-            Ok(())
-        }
-
-        async fn user_file_exists(&self, relative_path: &Path) -> Result<bool, DomainError> {
-            Ok(self
-                .writes
-                .lock()
-                .expect("writes lock")
-                .iter()
-                .any(|(path, _)| path == relative_path))
-        }
-
         async fn write_file(
             &self,
             relative_path: &Path,
@@ -353,67 +292,6 @@ mod tests {
                 .push(relative_path.to_path_buf());
             Ok(())
         }
-    }
-
-    #[tokio::test]
-    async fn user_files_preserve_attachment_contract_and_reject_invalid_uploads() {
-        let store = Arc::new(FakeStore::default());
-        let service = UserMediaService::new(store.clone());
-        let result = service
-            .upload_user_file(" notes.txt ", &BASE64_STANDARD.encode(b"old"))
-            .await
-            .expect("upload");
-        assert_eq!(result.path, "/user/files/notes.txt");
-        assert!(
-            service
-                .upload_user_file("notes.txt", "not base64!")
-                .await
-                .is_err()
-        );
-        assert!(service.upload_user_file("payload.JS", "").await.is_err());
-        assert!(service.upload_user_file("../notes.txt", "").await.is_err());
-        for name in ["trailing.", "CON.txt", &"x".repeat(256)] {
-            assert!(matches!(
-                service.upload_user_file(name, "").await,
-                Err(DomainError::InvalidData(_))
-            ));
-        }
-        assert_eq!(
-            *store.writes.lock().expect("writes lock"),
-            vec![(PathBuf::from("notes.txt"), b"old".to_vec())]
-        );
-
-        let urls = [
-            "/user/files/notes.txt",
-            "/user/files/%6Eotes.txt",
-            "https://host.invalid/user/files/notes.txt?download=1#fragment",
-            "user\\files\\notes.txt",
-            "/user/files/missing.txt",
-            "/user/images/notes.txt",
-            "/user/files/../private.txt",
-            "/user/files/%2e%2e/private.txt",
-            "/user/files/notes%2Fprivate.txt",
-            "",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        let verified = service
-            .verify_user_files(urls.clone())
-            .await
-            .expect("verify");
-        assert_eq!(verified.len(), 5);
-        for url in &urls[..4] {
-            assert_eq!(verified.get(url), Some(&true));
-        }
-        assert_eq!(verified.get(&urls[4]), Some(&false));
-        service
-            .delete_user_file(&urls[1])
-            .await
-            .expect("delete URL");
-        assert_eq!(
-            *store.deleted.lock().expect("deleted lock"),
-            vec![PathBuf::from("notes.txt")]
-        );
     }
 
     #[tokio::test]

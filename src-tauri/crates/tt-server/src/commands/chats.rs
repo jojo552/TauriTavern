@@ -19,6 +19,7 @@ pub(super) fn handles(command: &str) -> bool {
             | "add_message"
             | "rename_chat"
             | "delete_chat"
+            | "backup_chat"
             | "search_chats"
             | "list_chat_summaries"
             | "list_recent_chat_summaries"
@@ -30,6 +31,7 @@ pub(super) fn handles(command: &str) -> bool {
             | "create_group"
             | "update_group"
             | "delete_group"
+            | "get_group_chat_paths"
             | "clear_group_cache"
             | "list_group_chat_summaries"
             | "list_recent_group_chat_summaries"
@@ -84,6 +86,7 @@ pub(super) async fn dispatch(
         "add_message" => json(s.chat_service.add_message(a.required("dto")?).await?),
         "rename_chat" => json(s.chat_service.rename_chat(a.required("dto")?).await?),
         "delete_chat" => json(s.chat_service.delete_chat(&character()?, &file()?).await?),
+        "backup_chat" => json(s.chat_service.backup_chat(&character()?, &file()?).await?),
         "search_chats" => json(
             s.chat_service
                 .search_chats(
@@ -146,6 +149,7 @@ pub(super) async fn dispatch(
             s.group_service.update_group(a.required("dto")?).await?,
         )),
         "delete_group" => json(s.group_service.delete_group(a.required("dto")?).await?),
+        "get_group_chat_paths" => json(s.group_service.get_group_chat_paths().await?),
         "clear_group_cache" => json(s.group_service.clear_cache().await?),
         "list_group_chat_summaries" => json(
             s.group_chat_service

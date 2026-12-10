@@ -2,6 +2,7 @@
 name = "tt-runtime"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 publish = false
 
 [dependencies]
@@ -13,6 +14,7 @@ tt-application = { path = "../tt-application" }
 tt-domain = { path = "../tt-domain" }
 tt-ports = { path = "../tt-ports" }
 tt-adapter-extension = { path = "../tt-adapter-extension" }
+tt-adapter-external-import = { path = "../tt-adapter-external-import" }
 tt-adapter-http = { path = "../tt-adapter-http" }
 tt-adapter-media = { path = "../tt-adapter-media" }
 tt-adapter-mcp = { path = "../tt-adapter-mcp" }

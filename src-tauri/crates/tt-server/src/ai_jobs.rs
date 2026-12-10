@@ -10,11 +10,11 @@ use serde_json::Value;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tt_application::{
-    dto::chat_completion_dto::{
-        ChatCompletionGenerateRequestDto, ChatCompletionStreamEventDto,
-        ChatCompletionStreamStatusDto,
+    dto::{
+        chat_completion_dto::ChatCompletionGenerateRequestDto,
+        generation_stream_dto::{GenerationStreamEventDto, GenerationStreamStatusDto},
     },
-    services::chat_completion_service::ChatCompletionService,
+    services::generation_runtime::GenerationRuntime,
 };
 use tt_runtime::CoreServices;
 
@@ -86,8 +86,8 @@ struct JobDescriptor<'a> {
 #[derive(Serialize)]
 struct JobRead<'a> {
     stream: bool,
-    status: ChatCompletionStreamStatusDto,
-    events: Vec<ChatCompletionStreamEventDto>,
+    status: GenerationStreamStatusDto,
+    events: Vec<GenerationStreamEventDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,22 +176,22 @@ impl Job {
 
     async fn status(
         &self,
-        service: &ChatCompletionService,
-    ) -> Result<ChatCompletionStreamStatusDto, CommandError> {
+        runtime: &GenerationRuntime,
+    ) -> Result<GenerationStreamStatusDto, CommandError> {
         {
             let state = self.state.lock().expect("AI job state poisoned");
             match &*state {
-                JobState::Running => return Ok(ChatCompletionStreamStatusDto::Running),
+                JobState::Running => return Ok(GenerationStreamStatusDto::Running),
                 JobState::Complete(result) => return Ok(result_status(result)),
                 JobState::StreamReady => {}
             }
         }
-        Ok(service.stream_status(&self.server_id).await?)
+        Ok(runtime.stream_status(&self.server_id).await?)
     }
 
     async fn read(
         &self,
-        service: &ChatCompletionService,
+        runtime: &GenerationRuntime,
         after_seq: u64,
     ) -> Result<Value, CommandError> {
         if !self.stream && after_seq != 0 {
@@ -217,7 +217,7 @@ impl Job {
                 });
             }
         }
-        let read = service.read_stream(&self.server_id, after_seq).await?;
+        let read = runtime.read_stream(&self.server_id, after_seq).await?;
         to_json(JobRead {
             stream: true,
             status: read.status,
@@ -228,11 +228,11 @@ impl Job {
     }
 }
 
-fn result_status(result: &Result<Value, CommandError>) -> ChatCompletionStreamStatusDto {
+fn result_status(result: &Result<Value, CommandError>) -> GenerationStreamStatusDto {
     match result {
-        Ok(_) => ChatCompletionStreamStatusDto::Done,
-        Err(CommandError::Cancelled(_)) => ChatCompletionStreamStatusDto::Cancelled,
-        Err(_) => ChatCompletionStreamStatusDto::Error,
+        Ok(_) => GenerationStreamStatusDto::Done,
+        Err(CommandError::Cancelled(_)) => GenerationStreamStatusDto::Cancelled,
+        Err(_) => GenerationStreamStatusDto::Error,
     }
 }
 
@@ -304,13 +304,10 @@ impl BrowserAiJobs {
                         CommandError::BadRequest("dto.stream must be a boolean".into())
                     })?,
                 };
-                ensure_endpoint_granted(
-                    services,
-                    services
-                        .chat_completion_service
-                        .resolve_generate_user_endpoint(&dto)?,
-                )
-                .await?;
+                let endpoint = services
+                    .chat_completion_service
+                    .resolve_generate_user_endpoint(&dto)?;
+                ensure_endpoint_granted(services, endpoint.as_ref()).await?;
                 let job = self.register(
                     session,
                     client.clone(),
@@ -320,6 +317,7 @@ impl BrowserAiJobs {
                 )?;
                 let reply = job.descriptor(&client)?;
                 let service = services.chat_completion_service.clone();
+                let runtime = services.generation_runtime.clone();
                 // HTTP response loss cannot drop the generation future. Only explicit host cleanup
                 // or user cancellation owns this token; detaching a page never cancels it.
                 tokio::spawn(async move {
@@ -339,15 +337,21 @@ impl BrowserAiJobs {
                             Err(error) => job.complete(Err(error.into())),
                         }
                     } else {
-                        let generation = service.generate_request(&job.server_id, dto);
+                        let request = match runtime.register_request(&job.server_id) {
+                            Ok(request) => request,
+                            Err(error) => {
+                                job.complete(Err(error.into()));
+                                return;
+                            }
+                        };
+                        let generation = service.generate_request(request, dto);
                         tokio::pin!(generation);
                         let result = tokio::select! {
                             biased;
                             _ = job.cancel.cancelled() => {
                                 // The generation future is not polled again. Remove any registered
-                                // shared cancellation entry before dropping it (also safe if its
-                                // registration was still awaiting the registry lock).
-                                service.cancel_generation(&job.server_id).await;
+                                // shared cancellation entry before dropping it.
+                                runtime.cancel_request(&job.server_id);
                                 Err(tt_application::errors::ApplicationError::Cancelled(
                                     "Completion job cancelled".into(),
                                 ))
@@ -388,7 +392,7 @@ impl BrowserAiJobs {
                 let value = tokio::select! {
                     biased;
                     _ = owned.attachment.detached.cancelled() => return Err(attachment_closed()),
-                    result = owned.job.read(&services.chat_completion_service, after_seq) => result?,
+                    result = owned.job.read(&services.generation_runtime, after_seq) => result?,
                 };
                 // Validate this exact lease, not just the page/id: a late read must not deliver
                 // into a new attachment or a new job that happens to reuse the same client id.
@@ -398,8 +402,8 @@ impl BrowserAiJobs {
             "acknowledge_chat_completion_job" => {
                 let client = client_id(args, "jobId")?;
                 let owned = self.owned(session, &client)?;
-                if owned.job.status(&services.chat_completion_service).await?
-                    == ChatCompletionStreamStatusDto::Running
+                if owned.job.status(&services.generation_runtime).await?
+                    == GenerationStreamStatusDto::Running
                 {
                     return Err(CommandError::Conflict(
                         "Cannot acknowledge a running completion job".into(),
@@ -596,15 +600,9 @@ impl BrowserAiJobs {
         }
         if job.stream {
             // Shared close signals cancellation only while running, not for a terminal stream.
-            services
-                .chat_completion_service
-                .close_stream(&job.server_id)
-                .await;
+            services.generation_runtime.close_stream(&job.server_id).await;
         } else if cancel {
-            services
-                .chat_completion_service
-                .cancel_generation(&job.server_id)
-                .await;
+            services.generation_runtime.cancel_request(&job.server_id);
         }
     }
 }

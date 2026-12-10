@@ -52,10 +52,9 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # `pnpm run check` includes `test:perf`, which compares the frontend's counters on this pinned shell and the
-      # backend's under valgrind (installed above) with one baseline.
-      - name: Install the performance baseline browser
-        run: pnpm exec playwright-core install --with-deps --only-shell chromium
+      # `pnpm run check` runs `test:perf` (pinned Chromium shell + valgrind) and `test:dom` (Chromium + WebKit).
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps --only-shell chromium webkit
 
       # Includes `check:rust:fmt`, so formatting is checked without modifying the checkout.
       - name: Run checks and tests

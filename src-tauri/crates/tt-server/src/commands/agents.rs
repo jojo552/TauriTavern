@@ -2,8 +2,8 @@
 //!
 //! Each arm calls the same shared service as the native command of the same name
 //! (`agent_commands.rs` / `agent_session_commands.rs`), with the same `dto` argument and
-//! response shape. `subscribe_agent_run_live_projection` needs a server-pushed channel and is
-//! deliberately not handled here.
+//! response shape. `open_agent_run_live_projection` and `stream_agent_run_live_projection`
+//! need page-owned resources and a server-pushed channel, so they live in `host.rs`.
 
 use serde_json::Value;
 use tt_application::dto::agent_dto::{

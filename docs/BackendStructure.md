@@ -57,6 +57,7 @@ src-tauri/
     ├── tt-ports
     ├── tt-application
     ├── tt-adapter-http
+    ├── tt-adapter-external-import
     ├── tt-adapter-mcp
     ├── tt-adapter-observability
     ├── tt-adapter-provider-http
@@ -83,10 +84,11 @@ src-tauri/
 | `tt-contracts` | DTO、事件、payload、通用值契约、observability contract |
 | `tt-ports` | repository / gateway / runtime trait、Host Resource opened-source port |
 | `tt-application` | 用例服务、业务编排、任务协调、policy 执行 |
-| `tt-adapter-http` | 共享 HTTP client pool/profile/helper、GitHub 更新查询、外部导入下载器 |
+| `tt-adapter-http` | 共享 HTTP client pool/profile/helper、GitHub 更新查询 |
+| `tt-adapter-external-import` | 导入下载（逐跳检查来源、大小上限）与内容站点的地址和响应格式 |
 | `tt-adapter-mcp` | RMCP client、协议版本策略与 Streamable HTTP lifecycle、tools/list pagination 与 tool validation |
-| `tt-adapter-observability` | 后端日志环形缓冲与 tracing layer、显式用户错误的共同 tracing 选择、LLM API 日志存储与请求记录装饰器（含日志副本脱敏）；由宿主拥有订阅、就绪、排队与交付 |
-| `tt-adapter-provider-http` | LLM、SearXNG、SD、Translate、TTS、embedding、provider metadata 的 HTTP repository |
+| `tt-adapter-observability` | 后端日志环形缓冲与 tracing layer、显式用户错误的共同 tracing 选择、LLM API 日志存储与请求记录装饰器（含日志副本脱敏与结构化读取视图）；由宿主拥有订阅、就绪、排队与交付 |
+| `tt-adapter-provider-http` | LLM、SearXNG、SD、Translate、TTS、embedding、provider metadata、CORS 代理的 HTTP repository |
 | `tt-adapter-triviumdb` | 按命名空间管理 TriviumDB、阻塞执行、原生查询与持久化 |
 | `tt-adapter-vector` | Vector 的 ACID 本地索引与本地 embedding runtime；不承载 provider HTTP |
 | `tt-adapter-tokenization` | tokenizer concrete repository |
@@ -133,8 +135,10 @@ flowchart TB
 
 ```text
 tt-adapter-provider-http    -> tt-adapter-http
+tt-adapter-external-import  -> tt-adapter-http
 tt-adapter-mcp              -> tt-adapter-http
 tt-adapter-tokenization     -> tt-adapter-http
+tt-adapter-vector           -> tt-adapter-http
 tt-adapter-extension        -> tt-adapter-http + tt-adapter-storage-core
 tt-adapter-storage-userdata -> tt-adapter-storage-core
 tt-adapter-media            -> tt-adapter-storage-core
@@ -209,6 +213,7 @@ src-tauri/crates/tauritavern/src/
 
 `app/host/*` 是 Tauri shell：
 
+- 先按设备的 CPU 总数设定 rayon 全局线程池。
 - 安装 plugin。
 - 决议 runtime paths。
 - 初始化 logging、HTTP pool、bundled templates、host resource service。
@@ -247,7 +252,7 @@ Tauri 的 `app/composition/services` 调它后，把 `CoreServices` 与 sync/arc
 - logging / Dev observability 中需要 Tauri event 或 AppHandle 的部分；显式用户错误的 tracing 选择共用 `tt-adapter-observability::user_errors`，事件 DTO 归 `tt-contracts::observability`，宿主分别拥有 pending/ready 与投递。
 - Data Archive 的 Tauri file picker/share glue，与 native sync 的 dialog/event/platform glue。
 
-已经迁出的共享 IO：`FileContentRepository`、`FilePresetRepository` 与 `DirectoryBundledResources` 在 `tt-adapter-storage-core`；`GitHubUpdateRepository`、`HttpExternalImportDownloader` 在 `tt-adapter-http`；`FileDataArchiveGateway` 与 executor 在 `tt-adapter-archive`。宿主只选择资源来源、注入路径/版本/能力，并处理交付：Tauri picker/share 与浏览器 staged upload / 一次性下载是不同 glue，不是不同归档实现。
+已经迁出的共享 IO：`FileContentRepository`、`FilePresetRepository` 与 `DirectoryBundledResources` 在 `tt-adapter-storage-core`；`GitHubUpdateRepository` 在 `tt-adapter-http`；外部导入下载与站点规则在 `tt-adapter-external-import`；`FileDataArchiveGateway` 与 executor 在 `tt-adapter-archive`。宿主只选择资源来源、注入路径/版本/能力，并处理交付：Tauri picker/share 与浏览器 staged upload / 一次性下载是不同 glue，不是不同归档实现。
 
 新的 Tauri-free repository 不应再放回 host infrastructure。
 
@@ -273,7 +278,9 @@ adapter 是外层细节，但不是可以任意堆放的 common bucket。一个 
 - `tt-adapter-extension` 承载 third-party extension 发现、安装、版本检查、更新、分支查询/切换、删除与移动，以及 Git transport、repository 与 worktree 物化边界。`tools::AgentExtensionTools` 实现 `tt-ports::extension_tools::ExtensionTools`，拥有页面所属的注册项、待确认回执、超时与取消；宿主提供 `ExtensionToolEventSink` transport 并在页面结束时调用清理，application 保留工具 policy。扩展仓库不是普通 user data JSON，扩展工具 concrete runtime 也不是 `tt-runtime` composition。
 - `tt-adapter-media` 承载浏览器可见的 avatar/background/user media 资源契约。
 - `tt-adapter-workspace-shell` 通过 `WorkspaceShell` 提供执行，经 `WorkspaceFs` 访问文件；权限、Skill 绑定、冻结宏投影与发布策略由 application 拥有。
-- `tt-adapter-provider-http`、`tt-adapter-mcp` 和 `tt-adapter-tokenization` 可以复用 `tt-adapter-http`，但协议/provider 规则不能下沉到通用 HTTP helper。
+- `tt-adapter-provider-http`、`tt-adapter-external-import`、`tt-adapter-mcp`、`tt-adapter-tokenization` 和 `tt-adapter-vector` 可以复用 `tt-adapter-http`，但协议/provider 规则不能下沉到通用 HTTP helper。
+- `tt-adapter-http` 构建出站 client 时统一设置传输规则：产品 UA、平台 TLS、每个请求新建连接、解析结果 IPv4 优先、h2 连接 30 秒收不到数据就发 PING、对端约 5 分钟没有回应才判定连接断开。profile 只增加超时、重定向等差异。传输失败也只在这里（`upstream`）分类。
+- 应用按 SHA-256 固定的远程文件只经 `tt-adapter-http` 的 `PinnedFileCache` 获取：固定文件记录 SHA-256、大小和提供相同字节的地址。每次下载同时请求所有地址，用最先给出可用应答的那个，其余连接断开。文件以 SHA-256 命名，完整下载并校验后才出现，中断的下载由下一次续传，续传可以换用另一个地址。
 - `tt-adapter-sync` 与 `tt-adapter-archive` 是独立运行时/执行器边界，Tauri UI glue 仍留在 host。
 
 如果一个新 adapter 只是为了两个调用点提前抽象，先不要建 crate。等它有明确 bounded context、独立依赖成本或稳定变化原因时再拆。
@@ -305,12 +312,14 @@ adapter 是外层细节，但不是可以任意堆放的 common bucket。一个 
 | 需要 AppHandle/WebView/plugin/platform API | `tauritavern/src/app`、`infrastructure` 或 `platform` | 不下沉到 adapter |
 | 按平台区分的行为 | `tauritavern/src/app/composition` 注入 | 非 host crate 不读平台，见 §6.4 |
 | data root/default-user 的基础文件仓储 | `tt-adapter-storage-core` | chat/settings/user/theme/secret、content/preset 等；资源通过 `BundledResources` 注入 |
+| 改写前端、扩展或用户拥有的 JSON 文档 | `tt-domain` 的 `JsonDocument` | 保留原文与键序，不经 `Value` 写回 |
 | 角色卡、世界书、Agent workspace/profile、Skill package | `tt-adapter-storage-userdata` | skill 是 local package store，不是普通 JSON repo |
 | 第三方扩展安装、更新、发现 | `tt-adapter-extension` | 不归入 storage-userdata |
 | avatar/background/user media/host resource 文件读取 | `tt-adapter-media` | 保持浏览器资源契约 |
-| LLM/SearXNG/SD/Translate/TTS/provider metadata/embedding HTTP | `tt-adapter-provider-http` | 复用 `tt-adapter-http` |
+| LLM/SearXNG/SD/Translate/TTS/provider metadata/embedding/CORS 代理 HTTP | `tt-adapter-provider-http` | 复用 `tt-adapter-http` |
 | Vector 索引与本地 embedding runtime | `tt-adapter-vector` | 独立持久化/推理依赖，不下沉到 storage-core |
-| HTTP pool/profile/helper、更新查询、外部导入下载 IO | `tt-adapter-http` | 不放 provider 用例或宿主 UI glue |
+| 导入下载、内容站点的地址与响应格式 | `tt-adapter-external-import` | 是否放行来源由 application 经 `DownloadSources` 决定 |
+| 通用 HTTP pool/profile/helper、更新查询 | `tt-adapter-http` | 不放 provider 业务规则或宿主 UI glue |
 | LAN/TT Sync runtime | `tt-adapter-sync` | Tauri event/UI adapter 在 host `infrastructure/sync_host.rs`，经 `HostEnvironment` 交给 composition |
 | Data Archive executor / staging gateway | `tt-adapter-archive` | 两个宿主复用；picker/share 或 browser upload/download 留各自宿主 |
 | 工作区 Shell、jq、Python 与 JavaScript 执行 | `tt-adapter-workspace-shell` | 依赖 `WorkspaceShell` / `WorkspaceFs` port，复用调用方的文件范围；不接触物理路径 |

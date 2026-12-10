@@ -23,6 +23,7 @@ use tt_runtime::CoreServices;
 
 use super::args::Args;
 use super::{json, unsupported};
+use crate::ai::{ServerImportSources, ensure_endpoint_granted};
 use crate::error::CommandError;
 use crate::host::Host;
 
@@ -129,15 +130,19 @@ pub(super) async fn dispatch(
                 )
                 .await?,
         ),
-        "install_extension" => json(
-            s.extension_service
-                .install_extension(
-                    &a.required::<String>("url")?,
-                    a.required("global")?,
-                    a.optional("branch")?,
-                )
-                .await?,
-        ),
+        "install_extension" => {
+            let sources = ServerImportSources(&s.import_source_access_service);
+            json(
+                s.extension_service
+                    .install_extension(
+                        &a.required::<String>("url")?,
+                        a.required("global")?,
+                        a.optional("branch")?,
+                        &sources,
+                    )
+                    .await?,
+            )
+        }
         "update_extension" => json(
             s.extension_service
                 .update_extension(
@@ -307,11 +312,14 @@ pub(super) async fn dispatch(
                 .discard_import_archive(&a.required::<String>("path")?)
                 .await?,
         ),
-        "download_skill_import_url" => json(
-            s.skill_service
-                .download_import_url(&a.required::<String>("url")?)
-                .await?,
-        ),
+        "download_skill_import_url" => {
+            let sources = ServerImportSources(&s.import_source_access_service);
+            json(
+                s.skill_service
+                    .download_import_url(&a.required::<String>("url")?, &sources)
+                    .await?,
+            )
+        }
 
         // MCP. Registrations are Streamable HTTP endpoints only (`McpEndpoint` accepts http/https);
         // no transport spawns a local process.
@@ -357,10 +365,20 @@ pub(super) async fn dispatch(
         }
         "discover_mcp_tools" => {
             let dto: McpRegistrationIdDto = a.required("dto")?;
+            let endpoint = s
+                .mcp_service
+                .resolve_user_endpoint(&dto.registration_id)
+                .await;
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
             json(s.mcp_service.discover_tools(&dto.registration_id).await?)
         }
         "refresh_mcp_tools" => {
             let dto: McpRegistrationIdDto = a.required("dto")?;
+            let endpoint = s
+                .mcp_service
+                .resolve_user_endpoint(&dto.registration_id)
+                .await;
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
             json(s.mcp_service.refresh_tools(&dto.registration_id).await?)
         }
         "set_mcp_tool_permission" => {
@@ -389,6 +407,11 @@ pub(super) async fn dispatch(
         }
         "test_mcp_tool_call" => {
             let dto: TestMcpToolCallDto = a.required("dto")?;
+            let endpoint = s
+                .mcp_service
+                .resolve_user_endpoint(&dto.registration_id)
+                .await;
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
             json(
                 s.mcp_service
                     .test_call(
@@ -411,6 +434,8 @@ pub(super) async fn dispatch(
         }
         "call_legacy_mcp_tool" => {
             let dto: CallLegacyMcpToolDto = a.required("dto")?;
+            let endpoint = s.mcp_service.resolve_tool_user_endpoint(&dto.tool_id).await;
+            ensure_endpoint_granted(s, endpoint.as_ref()).await?;
             json(
                 s.mcp_service
                     .call_legacy_tool(&dto.execution_call_id, &dto.tool_id, dto.arguments_json)

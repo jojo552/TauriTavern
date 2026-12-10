@@ -5,7 +5,7 @@ use tauri::{AppHandle, Manager};
 use crate::app::HostEnvironment;
 use crate::infrastructure::bundled_resources::BundledResourceStore;
 use crate::infrastructure::paths::RuntimePaths;
-use crate::infrastructure::sync_host;
+use crate::infrastructure::{sync_host, vector_host};
 use tt_adapter_archive::FileDataArchiveGateway;
 use tt_adapter_extension::tools::AgentExtensionTools;
 use tt_adapter_http::HttpClientPool;
@@ -36,5 +36,6 @@ pub(crate) fn host_environment(app_handle: &AppHandle) -> HostEnvironment {
         lan_discovery_host: sync_host::lan_discovery_host(app_handle),
         lan_server_events: sync_host::lan_server_events(app_handle),
         sync_automation_events: sync_host::sync_automation_events(app_handle),
+        local_model_download_events: vector_host::local_model_download_events(app_handle),
     }
 }

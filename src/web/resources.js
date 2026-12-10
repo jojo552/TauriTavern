@@ -24,6 +24,9 @@ export function createWebResources() {
         if (command === 'read_bytes' || command === 'close_resource') {
             return { ...args, rid: resolve(args.rid, command === 'read_bytes' ? 'reader' : undefined) };
         }
+        if (command === 'stream_agent_run_live_projection') {
+            return { ...args, rid: resolve(args.rid, 'live_projection') };
+        }
         if (command === 'open_cold_swipe_record') {
             return { ...args, sourceId: resolve(args.sourceId ?? args.source_id, 'swipe') };
         }
@@ -38,11 +41,16 @@ export function createWebResources() {
     function accept(command, value) {
         if (value == null) return value;
         switch (command) {
-            case 'open_chat_reader':
+            case 'open_chat_payload_jsonl':
             case 'open_chat_payload_json':
             case 'open_chat_backup_download':
             case 'open_cold_swipe_record':
+            case 'open_staged_file':
                 return add(value, 'reader');
+            case 'open_agent_run_live_projection':
+                return add(value, 'live_projection');
+            case 'send_cors_proxy_request':
+                return value.rid == null ? value : { ...value, rid: add(value.rid, 'reader') };
             case 'open_extension_store_entry':
                 return { ...value, readerId: add(value.readerId, 'reader') };
             case 'open_cold_chat':

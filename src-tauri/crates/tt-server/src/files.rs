@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::fs;
 use tt_domain::errors::DomainError;
+use tt_ports::byte_reader::ByteReader;
 
 /// Large media chunks; the page sends these and expects the same limit back.
 pub const LARGE_UPLOAD_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
@@ -90,6 +91,11 @@ impl HostFiles {
                 "Failed to resolve the staged file: {error}"
             ))),
         }
+    }
+
+    pub async fn open_staged_file(&self, raw: &str) -> Result<Box<dyn ByteReader>, DomainError> {
+        let path = self.validate_staged_path(raw).await?;
+        tt_adapter_storage_core::staged_file::open(&path).await
     }
 
     pub async fn discard_file(&self, path: &Path) -> Result<(), DomainError> {

@@ -50,7 +50,7 @@
 
 第三方扩展管理已使用 Rust 原生 gitoxide 纵切面：
 
-- 新安装只接受匿名 `http(s)` Git remote；不限制 GitHub、GitLab、Gitee，也不接受 provider Web tree URL、query/fragment、URL userinfo、SSH 或 credential helper。
+- 新安装只接受匿名 `http(s)` Git remote；不限制 GitHub、GitLab、Gitee，也不接受 provider Web tree URL、query/fragment、URL userinfo、SSH 或 credential helper。remote 的来源按[导入来源](UserEndpointAccess.md#导入来源)授权，授权在取得本地变更门禁之前完成。
 - 未指定 ref 时使用 remote 的 born symbolic `HEAD`；显式 ref 按 branch-first、tag-second 解析。任意 revision expression/OID 不属于当前输入契约。
 - 新安装直接生成标准 non-bare embedded `.git/`，不再生成 `_tauritavern/extension-sources` JSON。branch 使用 symbolic HEAD + upstream；tag 使用 detached peeled HEAD + exact tag refspec。
 - version 只做 Git ref advertisement并比较 peeled remote OID 与 deployed HEAD，不 fetch、不写本地、不调用 provider REST API。
@@ -100,7 +100,7 @@ install/update/switch/delete/move 与 LAN/TT Sync 的本地写操作共享一个
 1. 校验请求方法，只接受 `GET` / `HEAD` / `OPTIONS`
 2. 通过 `src-tauri/crates/tt-contracts/src/client_asset_paths.rs` 解析并校验路径，再由 `src-tauri/crates/tt-application/src/services/host_resource_service/route_classifier.rs` 分类到具体资源处理器
 3. 通过 `src-tauri/crates/tt-adapter-media/src/host_resources.rs` 一次完成 local/global 选源、打开文件和 metadata/revision 构造
-   - 第三方资源不支持 Range，会整体读入内存；移动宿主上源文件超过 32 MiB 时返回 `413`（`GET`、`HEAD` 与条件请求一致）
+   - 第三方资源不支持 Range。iOS 与 OpenHarmony 把正文读入内存，源文件超过 32 MiB 时返回 `413`，`GET`、`HEAD` 与条件请求一致
 4. 返回真实 bytes、正确 `Content-Type`、`Cache-Control: private, no-cache`、weak ETag 和 Last-Modified；条件命中时按 transport capability 返回 304 或完整 200（见 `docs/CurrentState/HostResourceCaching.md`）
    - 对用户静态资源端点（如 `/backgrounds/*`）若请求携带 `Range`，支持单范围并返回 `206 + Content-Range`（见 `docs/CurrentState/MediaAssetContract.md`）
 5. 未命中时返回真正 `404`，不回退到 `index.html`

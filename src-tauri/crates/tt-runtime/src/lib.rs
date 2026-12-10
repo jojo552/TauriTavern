@@ -9,7 +9,8 @@ mod repositories;
 mod services;
 
 pub use repositories::{
-    avatar_repository, extension_repository, prepare_user_data, settings_repository,
+    avatar_repository, extension_repository, prepare_imported_user_data, prepare_user_data,
+    settings_repository,
 };
 
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ use tt_ports::bundled_resources::BundledResources;
 use tt_ports::extension_tools::ExtensionTools;
 use tt_ports::generation_background::GenerationBackgroundRuntime;
 use tt_ports::repositories::chat_completion_repository::ChatCompletionRepository;
+use tt_ports::repositories::text_completion_repository::TextCompletionRepository;
+use tt_ports::repositories::vector_repository::LocalModelDownloadEventPublisher;
 use tt_ports::workspace_shell::WorkspaceShell;
 
 use tt_application::services::agent_profile_diagnostic_service::AgentProfileDiagnosticService;
@@ -38,11 +41,15 @@ use tt_application::services::chat_completion_service::ChatCompletionService;
 use tt_application::services::chat_history_coordinator::ChatHistoryCoordinator;
 use tt_application::services::chat_service::ChatService;
 use tt_application::services::content_service::ContentService;
+use tt_application::services::cors_proxy_service::CorsProxyService;
 use tt_application::services::database_service::DatabaseService;
 use tt_application::services::extension_service::ExtensionService;
 use tt_application::services::extension_store_service::ExtensionStoreService;
+use tt_application::services::external_import_service::ImportSourceAccessService;
+use tt_application::services::generation_runtime::GenerationRuntime;
 use tt_application::services::group_chat_service::GroupChatService;
 use tt_application::services::group_service::GroupService;
+use tt_application::services::horde_service::HordeService;
 use tt_application::services::image_metadata_service::ImageMetadataService;
 use tt_application::services::llm_connection_service::LlmConnectionService;
 use tt_application::services::mcp_service::McpService;
@@ -56,11 +63,11 @@ use tt_application::services::settings_service::SettingsService;
 use tt_application::services::skill_service::SkillService;
 use tt_application::services::sprite_service::SpriteService;
 use tt_application::services::stable_diffusion_service::StableDiffusionService;
+use tt_application::services::text_completion_service::TextCompletionService;
 use tt_application::services::theme_service::ThemeService;
 use tt_application::services::tokenization_service::TokenizationService;
 use tt_application::services::translate_service::TranslateService;
 use tt_application::services::tts_service::TtsService;
-use tt_application::services::user_directory_service::UserDirectoryService;
 use tt_application::services::user_endpoint_access_service::UserEndpointAccessService;
 use tt_application::services::user_service::UserService;
 use tt_application::services::vector_service::VectorService;
@@ -86,7 +93,10 @@ pub struct HostDependencies {
     pub page_generation: Arc<PageGeneration>,
     pub bundled_resources: Arc<dyn BundledResources>,
     pub chat_completion_repository: Arc<dyn ChatCompletionRepository>,
+    pub text_completion_repository: Arc<dyn TextCompletionRepository>,
+    pub horde_client_agent: &'static str,
     pub generation_background_runtime: Option<Arc<dyn GenerationBackgroundRuntime>>,
+    pub local_model_download_events: Arc<dyn LocalModelDownloadEventPublisher>,
     pub workspace_shell: Arc<dyn WorkspaceShell>,
     pub extension_tools: Arc<dyn ExtensionTools>,
 }
@@ -99,7 +109,6 @@ pub struct CoreServices {
     pub chat_commit_service: Arc<ChatCommitService>,
     pub user_service: Arc<UserService>,
     pub settings_service: Arc<SettingsService>,
-    pub user_directory_service: Arc<UserDirectoryService>,
     pub secret_service: Arc<SecretService>,
     pub skill_service: Arc<SkillService>,
     pub sprite_service: Arc<SpriteService>,
@@ -120,12 +129,17 @@ pub struct CoreServices {
     pub agent_run_history_service: Arc<AgentRunHistoryService>,
     pub agent_run_retention_automation_service: Arc<AgentRunRetentionAutomationService>,
     pub agent_runtime_service: Arc<AgentRuntimeService>,
+    pub generation_runtime: Arc<GenerationRuntime>,
     pub chat_completion_service: Arc<ChatCompletionService>,
+    pub text_completion_service: Arc<TextCompletionService>,
+    pub horde_service: Arc<HordeService>,
     pub llm_connection_service: Arc<LlmConnectionService>,
     pub user_endpoint_access_service: Arc<UserEndpointAccessService>,
+    pub import_source_access_service: Arc<ImportSourceAccessService>,
     pub mcp_service: Arc<McpService>,
     pub provider_metadata_service: Arc<ProviderMetadataService>,
     pub searxng_search_service: Arc<SearxngSearchService>,
+    pub cors_proxy_service: Arc<CorsProxyService>,
     pub vector_service: Arc<VectorService>,
     pub tokenization_service: Arc<TokenizationService>,
     pub stable_diffusion_service: Arc<StableDiffusionService>,

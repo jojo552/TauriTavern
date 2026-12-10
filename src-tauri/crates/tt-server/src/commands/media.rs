@@ -4,15 +4,16 @@
 //! by the shared user media service and store. Pages cannot name arbitrary server paths.
 
 use serde_json::Value;
+use tt_application::dto::avatar_image_dto::ImageCropDto;
 use tt_application::dto::character_dto::{CreateWithAvatarDto, UpdateAvatarDto};
 use tt_application::dto::sprite_dto::{UploadSpriteDto, UploadSpritePackDto};
-use tt_domain::models::avatar::CropInfo;
 use tt_domain::models::filename::sanitize_filename;
 use tt_runtime::CoreServices;
 
 use super::args::Args;
 use super::documents::staged_path_string;
 use super::{json, unsupported};
+use crate::ai::ServerImportSources;
 use crate::error::CommandError;
 use crate::host::Host;
 
@@ -45,7 +46,7 @@ pub(super) async fn dispatch(
                 .files
                 .validate_staged_path(&a.required::<String>("file_path")?)
                 .await?;
-            let crop = avatar_crop(a.optional("crop")?);
+            let crop: Option<ImageCropDto> = a.optional("crop")?;
             json(
                 s.avatar_service
                     .upload_avatar(&path, a.optional("overwrite_name")?, crop)
@@ -93,7 +94,7 @@ pub(super) async fn dispatch(
             json(sanitize_filename(&file_name))
         }
         "upload_user_file" => json(
-            host.media
+            host.user_files
                 .upload_user_file(
                     &a.required::<String>("name")?,
                     &a.required::<String>("data_base64")?,
@@ -101,32 +102,28 @@ pub(super) async fn dispatch(
                 .await?,
         ),
         "delete_user_file" => json(
-            host.media
+            host.user_files
                 .delete_user_file(&a.required::<String>("path")?)
                 .await?,
         ),
-        "verify_user_files" => json(host.media.verify_user_files(a.required("urls")?).await?),
-        "download_asset" => json(
-            s.asset_service
-                .download_asset(
-                    &a.required::<String>("url")?,
-                    &a.required::<String>("category")?,
-                    &a.required::<String>("filename")?,
-                )
+        "verify_user_files" => json(
+            host.user_files
+                .verify_user_files(a.required("urls")?)
                 .await?,
         ),
+        "download_asset" => {
+            let sources = ServerImportSources(&s.import_source_access_service);
+            json(
+                s.asset_service
+                    .download_asset(
+                        &a.required::<String>("url")?,
+                        &a.required::<String>("category")?,
+                        &a.required::<String>("filename")?,
+                        &sources,
+                    )
+                    .await?,
+            )
+        }
         _ => Err(unsupported(command)),
     }
-}
-
-/// As the native command: an invalid crop is reported to the user and the image is uploaded uncropped.
-fn avatar_crop(raw: Option<String>) -> Option<CropInfo> {
-    serde_json::from_str(&raw?)
-        .map_err(|error| {
-            tracing::error!(
-                target: tt_contracts::observability::USER_VISIBLE_ERROR,
-                "Invalid avatar crop information: {error}"
-            )
-        })
-        .ok()
 }

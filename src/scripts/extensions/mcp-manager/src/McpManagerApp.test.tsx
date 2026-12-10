@@ -1,5 +1,5 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, test } from '@rstest/core';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { expect, test } from '@rstest/core';
 import userEvent from '@testing-library/user-event';
 
 import {
@@ -8,7 +8,7 @@ import {
     type McpManagerInitial,
 } from './McpManagerApp';
 import { tr } from './host';
-import { installPopupHost, TestPopup, uninstallPopupHost } from './popup-stub';
+import { installPopupHost, TestPopup } from './popup-stub';
 import { ensureExaRecommendation } from './recommendation';
 import { openAddServerDialog, openEditServerDialog } from './server-dialog';
 
@@ -72,10 +72,6 @@ function initial(servers: TauriTavernMcpServer[] = []): McpManagerInitial {
     return { servers, storageIssues: [] };
 }
 
-afterEach(() => {
-    cleanup();
-    uninstallPopupHost();
-});
 test('creates the Exa recommendation once and does not restore it after deletion', async () => {
     let handled = false;
     const creates: Array<{ displayName: string; endpoint: string }> = [];
@@ -246,8 +242,8 @@ test('does not discover while paused and explains the state instead', async () =
 });
 
 test('keeps a discovery error while an unrelated action is cancelled', async () => {
-    let resolveEdit!: (value: TauriTavernMcpServer | null) => void;
-    const editResult = new Promise<TauriTavernMcpServer | null>(resolve => {
+    let resolveEdit!: (value: TauriTavernMcpServerUpdate | null) => void;
+    const editResult = new Promise<TauriTavernMcpServerUpdate | null>(resolve => {
         resolveEdit = resolve;
     });
     const user = userEvent.setup();
@@ -405,11 +401,14 @@ test('edits a saved endpoint, headers, and protocol version', async () => {
     const opened = openEditServerDialog(existing, input => {
         updates.push(input);
         return Promise.resolve({
-            ...existing,
-            displayName: input.displayName,
-            endpoint: input.endpoint,
-            headers: input.headers,
-            protocolVersion: input.protocolVersion,
+            server: {
+                ...existing,
+                displayName: input.displayName,
+                endpoint: input.endpoint,
+                headers: input.headers,
+                protocolVersion: input.protocolVersion,
+            },
+            connectionChanged: true,
         });
     });
     const popup = TestPopup.current;
@@ -430,8 +429,8 @@ test('edits a saved endpoint, headers, and protocol version', async () => {
     await user.selectOptions(screen.getByLabelText('Protocol version'), '2025-06-18');
 
     expect(await popup.close(1)).toBe(true);
-    expect((await opened)?.protocolVersion).toBe('2025-06-18');
-    expect((await opened)?.endpoint).toBe('https://user:pass@example.com/mcp?tenant=updated');
+    expect((await opened)?.server.protocolVersion).toBe('2025-06-18');
+    expect((await opened)?.server.endpoint).toBe('https://user:pass@example.com/mcp?tenant=updated');
     expect(updates).toEqual([{
         registrationId: SERVER_ID,
         displayName: 'Local tools',
@@ -439,4 +438,33 @@ test('edits a saved endpoint, headers, and protocol version', async () => {
         headers: { ' X-API-Key ': 'new-secret', 'x-api-key': 'second-secret' },
         protocolVersion: '2025-06-18',
     }]);
+});
+
+test('keeps a header value the host does not return only through its own row left empty', async () => {
+    installPopupHost();
+    const existing = { ...server(), headers: { authorization: null, 'x-api-key': null, 'x-note': null } };
+    const updates: Parameters<TauriTavernMcpApi['servers']['update']>[0][] = [];
+    const opened = openEditServerDialog(existing, input => {
+        updates.push(input);
+        return Promise.resolve({ server: existing, connectionChanged: true });
+    });
+    const popup = TestPopup.current;
+    if (!popup) {
+        throw new Error('Edit-server popup was not created');
+    }
+
+    const user = userEvent.setup();
+    const typed = screen.getAllByLabelText<HTMLInputElement>('Header value')[1];
+    const removeNote = screen.getAllByRole('button', { name: 'Remove header' })[2];
+    if (!typed || !removeNote) {
+        throw new Error('Header rows were not created');
+    }
+    await user.type(typed, 'new-secret');
+    await user.click(removeNote);
+    await user.click(screen.getByRole('button', { name: 'Add header' }));
+    await user.keyboard('x-note');
+
+    expect(await popup.close(1)).toBe(true);
+    await opened;
+    expect(updates[0]?.headers).toEqual({ authorization: null, 'x-api-key': 'new-secret', 'x-note': '' });
 });

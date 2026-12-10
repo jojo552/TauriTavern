@@ -11,12 +11,16 @@ export {};
  */
 
 /**
+ * A staged file its holder must release with `cleanup`.
  * @typedef {{
  *   filePath: string;
- *   error?: string;
- *   isTemporary?: boolean;
- *   cleanup?: (() => Promise<void>) | undefined;
+ *   cleanup: () => Promise<void>;
  * }} MaterializedFileInfo
+ */
+
+/**
+ * @typedef {(file: Blob, options?: { preferredName?: string; preferredExtension?: string; kind?: string }) => Promise<MaterializedFileInfo>} MaterializeUploadFileFn
+ * @typedef {(filePath: string) => MaterializedFileInfo} AdoptStagedFileFn
  */
 
 /**
@@ -45,7 +49,6 @@ export {};
  *   normalizeCharacter: (character: any) => any;
  *   normalizeExtensions: (extensions: any) => any;
  *   getAllCharacters: () => Promise<any[]>;
- *   ensureCharacterIndex: () => Promise<void>;
  *   invalidateCharacterCache: () => void;
  *   resolveCharacterId: (options?: { avatar?: any; fallbackName?: string }) => Promise<string | null>;
  *   resolveExistingCharacterId: (options?: { avatar?: any; fallbackName?: string }) => Promise<string | null>;
@@ -57,14 +60,14 @@ export {};
  *   parseTimestamp: (sendDate: any) => number;
  *   exportChatAsText: (frontendChat: any) => string;
  *   exportChatAsJsonl: (frontendChat: any[]) => string;
- *   findAvatarByCharacterId: (characterId: any) => string;
  *   createCharacterFromForm: (formData: FormData, requestUrl: URL) => Promise<CharacterCreateOutcome>;
  *   createCharacterFromPayload: (payload: Record<string, any>) => Promise<CharacterCreateOutcome>;
  *   editCharacterFromForm: (formData: FormData, requestUrl: URL) => Promise<void>;
  *   editCharacterAvatarFromForm: (formData: FormData, requestUrl: URL) => Promise<void>;
  *   uploadAvatarFromForm: (formData: FormData, requestUrl: URL) => Promise<any>;
- *   materializeUploadFile: (file: Blob, options?: { preferredName?: string; preferredExtension?: string; kind?: string }) => Promise<MaterializedFileInfo | null>;
+ *   materializeUploadFile: MaterializeUploadFileFn;
+ *   adoptStagedFile: AdoptStagedFileFn;
  *   createChatBackupDownloadStream: (name: string) => Promise<ReadableStream<Uint8Array>>;
- *   createReadableFileStream: (filePath: string) => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>;
+ *   createByteStream: (rid: number) => ReadableStream<Uint8Array>;
  * }} TauriMainContext
  */

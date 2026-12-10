@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWebTransport, isWebConnectionError, isWebSessionResetError, WebAuthenticationError } from '../src/web/transport.js';
+import { invokeBrowserNotification } from '../src/web/host.js';
 import { createAgentRunLiveSubscribe } from '../src/tauri/main/api/agent-run-live-subscription.js';
 import { gunzipSync } from 'node:zlib';
 import { installHostIdentity } from './helpers/host-identity.mjs';
@@ -85,11 +86,21 @@ function harness() {
         reply: handler => { reply = handler; }, sessionReply: handler => { sessionReply = handler; } };
 }
 
-test('live projection receives replay after the HTTP subscription finishes, until its Channel ends', async () => {
+test('live projection receives replay after the HTTP subscription finishes, until its Channel ends', async t => {
+    t.after(installHostIdentity({ platform: 'browser', kind: 'web' }));
     const h = harness();
     const stream = await h.ready();
     const entered = Promise.withResolvers(), confirmed = Promise.withResolvers();
-    h.reply(init => { entered.resolve(JSON.parse(init.body)); return confirmed.promise; });
+    h.reply(init => {
+        const body = JSON.parse(init.body);
+        if (body.command === 'open_agent_run_live_projection') return Response.json(1);
+        if (body.command === 'stream_agent_run_live_projection') {
+            entered.resolve(body);
+            return confirmed.promise;
+        }
+        if (body.command === 'close_resource') return Response.json(null);
+        throw new Error(`Unexpected command: ${body.command}`);
+    });
     const updates = [];
     const subscribe = createAgentRunLiveSubscribe({
         safeInvoke: h.transport.invoke, channelFactory: h.transport.createChannel,
@@ -104,9 +115,11 @@ test('live projection receives replay after the HTTP subscription finishes, unti
     const snapshot = { type: 'snapshot', calls: [], responses: [] };
     resumed.frame({ type: 'channel', channelId: request.args.channel.$channel, sequence: 0, payload: snapshot }, '0');
     resumed.frame({ type: 'channel-end', channelId: request.args.channel.$channel }, '1');
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(updates, [snapshot]);
     assert.deepEqual(h.errors, []);
-    assert.equal(h.calls.filter(call => call.url === '/__tt/invoke').length, 1, 'never repeats the subscribe');
+    const commands = h.calls.filter(call => call.url === '/__tt/invoke').map(call => JSON.parse(call.body).command);
+    assert.deepEqual(commands, ['open_agent_run_live_projection', 'stream_agent_run_live_projection', 'close_resource'], 'never repeats the stream');
     unsubscribe();
 });
 
@@ -396,7 +409,7 @@ test('new server session rejects pending work, changes CSRF and invalidates old 
     const h = harness();
     const stream = await h.ready();
     h.reply(() => Response.json(1));
-    const oldReader = await h.transport.invoke('open_chat_reader', { target: {} });
+    const oldReader = await h.transport.invoke('open_chat_payload_jsonl', { target: {} });
     const entered = Promise.withResolvers();
     h.reply(init => { entered.resolve(init); return new Promise(() => {}); });
     const unknown = h.transport.invoke('save_settings');
@@ -415,7 +428,7 @@ test('new server session rejects pending work, changes CSRF and invalidates old 
     await assert.rejects(h.transport.invoke('close_resource', { rid: oldReader }), /resource expired/);
     assert.equal(h.calls.length, before);
     h.reply(() => Response.json(1)); // Same server id as the old reader.
-    const nextReader = await h.transport.invoke('open_chat_reader', { target: {} });
+    const nextReader = await h.transport.invoke('open_chat_payload_jsonl', { target: {} });
     assert.notEqual(nextReader, oldReader);
     h.reply(() => new Response(new Uint8Array([0, 255]), { headers: { 'content-type': 'application/octet-stream' } }));
     assert.deepEqual(await h.transport.invoke('read_bytes', { rid: nextReader }), new Uint8Array([0, 255]));
@@ -650,4 +663,35 @@ test('settings commits preserve bytes, offsets and confirmed size across HTTP gz
     assert.ok(compressedFrames > 0 && frames.length > 1);
     assert.equal(Buffer.concat(frames).toString(), text);
     assert.equal(finished, Buffer.byteLength(text));
+});
+
+test('browser notifications map Notification API permissions and pass through non-notification commands', async () => {
+    assert.equal(invokeBrowserNotification('get_generation_notification_state', {}), null);
+    assert.equal(await invokeBrowserNotification('get_notification_permission_state', {}, undefined), 'denied');
+    assert.equal(await invokeBrowserNotification('request_notification_permission', {}, undefined), 'denied');
+    await assert.rejects(
+        invokeBrowserNotification('show_system_notification', { dto: { title: 't', body: 'b' } }, undefined),
+        /does not support system notifications/,
+    );
+
+    const shown = [];
+    class FakeNotification {
+        static permission = 'default';
+        static async requestPermission() {
+            FakeNotification.permission = 'granted';
+            return 'granted';
+        }
+        constructor(title, options) {
+            shown.push({ title, body: options?.body });
+        }
+    }
+    assert.equal(await invokeBrowserNotification('get_notification_permission_state', {}, FakeNotification), 'prompt');
+    await assert.rejects(
+        invokeBrowserNotification('show_system_notification', { dto: { title: 't', body: 'b' } }, FakeNotification),
+        /not been granted/,
+    );
+    assert.equal(await invokeBrowserNotification('request_notification_permission', {}, FakeNotification), 'granted');
+    assert.equal(await invokeBrowserNotification('get_notification_permission_state', {}, FakeNotification), 'granted');
+    assert.equal(await invokeBrowserNotification('show_system_notification', { dto: { title: 'Ready', body: 'Done' } }, FakeNotification), null);
+    assert.deepEqual(shown, [{ title: 'Ready', body: 'Done' }]);
 });

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use tt_contracts::byte_commit::CommitBegin;
+use tt_domain::errors::DomainError;
 use tt_ports::byte_reader::ByteReader;
 use tt_ports::repositories::chat_commit_repository::{
     ChatCommitOperation, ChatCommitRepository, ChatCommitTarget, ChatSwipeSource,
@@ -47,29 +48,30 @@ impl ChatCommitService {
             .await?)
     }
 
-    pub async fn open_payload_json(
-        &self,
-        locator: ChatHistoryLocator,
-        allow_not_found: bool,
-    ) -> Result<Option<Box<dyn ByteReader>>, ApplicationError> {
-        validate_chat_history_locator(&locator)?;
-        let target = target_from_locator(locator);
-        optional(
-            self.repository.open_payload_json(target).await,
-            allow_not_found,
-        )
-    }
-
-    /// Hosts without a scoped file-handle transport stream the stored JSONL unchanged.
     pub async fn open_payload_jsonl(
         &self,
         locator: ChatHistoryLocator,
         allow_not_found: bool,
     ) -> Result<Option<Box<dyn ByteReader>>, ApplicationError> {
         validate_chat_history_locator(&locator)?;
-        let target = target_from_locator(locator);
-        optional(
-            self.repository.open_payload_jsonl(target).await,
+        found(
+            self.repository
+                .open_payload_jsonl(target_from_locator(locator))
+                .await,
+            allow_not_found,
+        )
+    }
+
+    pub async fn open_payload_json(
+        &self,
+        locator: ChatHistoryLocator,
+        allow_not_found: bool,
+    ) -> Result<Option<Box<dyn ByteReader>>, ApplicationError> {
+        validate_chat_history_locator(&locator)?;
+        found(
+            self.repository
+                .open_payload_json(target_from_locator(locator))
+                .await,
             allow_not_found,
         )
     }
@@ -80,9 +82,10 @@ impl ChatCommitService {
         allow_not_found: bool,
     ) -> Result<Option<Arc<dyn ChatSwipeSource>>, ApplicationError> {
         validate_chat_history_locator(&locator)?;
-        let target = target_from_locator(locator);
-        optional(
-            self.repository.open_swipe_source(target).await,
+        found(
+            self.repository
+                .open_swipe_source(target_from_locator(locator))
+                .await,
             allow_not_found,
         )
     }
@@ -114,13 +117,13 @@ impl ChatCommitService {
     }
 }
 
-fn optional<T>(
-    result: Result<T, tt_domain::errors::DomainError>,
+fn found<T>(
+    opened: Result<T, DomainError>,
     allow_not_found: bool,
 ) -> Result<Option<T>, ApplicationError> {
-    match result {
+    match opened {
         Ok(value) => Ok(Some(value)),
-        Err(tt_domain::errors::DomainError::NotFound(_)) if allow_not_found => Ok(None),
+        Err(DomainError::NotFound(_)) if allow_not_found => Ok(None),
         Err(error) => Err(error.into()),
     }
 }

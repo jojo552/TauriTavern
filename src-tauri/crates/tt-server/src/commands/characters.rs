@@ -1,5 +1,7 @@
+use super::documents::staged_path_string;
 use super::{args::Args, json, unsupported};
 use crate::error::CommandError;
+use crate::host::Host;
 use serde_json::Value;
 use tt_application::dto::character_dto::{AdoptCharacterLorebookDto, UpdateCharacterCardDataDto};
 use tt_runtime::CoreServices;
@@ -10,7 +12,6 @@ pub(super) fn handles(command: &str) -> bool {
         "get_all_characters"
             | "get_character"
             | "create_character"
-            | "update_character"
             | "update_character_card_data"
             | "merge_character_card_data"
             | "bulk_merge_character_card_data"
@@ -25,6 +26,7 @@ pub(super) fn handles(command: &str) -> bool {
 }
 
 pub(super) async fn dispatch(
+    host: &Host,
     s: &CoreServices,
     command: &str,
     a: &Args,
@@ -45,16 +47,10 @@ pub(super) async fn dispatch(
                 .create_character(a.required("dto")?)
                 .await?,
         ),
-        "update_character" => json(
-            s.character_service
-                .update_character(&a.required::<String>("name")?, a.required("dto")?)
-                .await?,
-        ),
         "update_character_card_data" => {
-            let dto: UpdateCharacterCardDataDto = a.required("dto")?;
-            // Paths belong to the host's authenticated staging-token boundary, not JSON invoke.
-            if dto.avatar_path.is_some() {
-                return Err(unsupported("update_character_card_data with avatar_path"));
+            let mut dto: UpdateCharacterCardDataDto = a.required("dto")?;
+            if let Some(raw) = &dto.avatar_path {
+                dto.avatar_path = Some(staged_path_string(host, raw).await?);
             }
             json(
                 s.character_service

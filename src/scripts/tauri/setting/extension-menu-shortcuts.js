@@ -4,7 +4,7 @@ import { resolveTauriTavernSettingsCapabilities } from './setting-panel/settings
 
 const STORAGE_KEY = 'tauritavern:extensions_menu_shortcuts';
 const CONTAINER_ID = 'tauritavern_extensions_menu_shortcuts';
-const DEFAULT_SHORTCUT_IDS = ['sync'];
+const DEFAULT_SHORTCUT_IDS = ['sync', 'llm-api-logs'];
 
 /** @type {{ id: string, label: string, icon: string, capability?: keyof import('./settings-app/SettingsContract').SettingsCapabilities, open: () => Promise<unknown> }[]} */
 const SHORTCUTS = [
@@ -38,11 +38,11 @@ const SHORTCUTS = [
     },
     {
         id: 'llm-api-logs',
-        label: 'LLM API Logs',
+        label: 'Request Inspector',
         icon: 'fa-file-lines',
         open: async () => {
-            const { openLlmApiLogsPanel } = await import('./dev-logs.js');
-            await openLlmApiLogsPanel();
+            const { openRequestInspector } = await import('./request-inspector.js');
+            await openRequestInspector({ select: 'latest' });
         },
     },
     {

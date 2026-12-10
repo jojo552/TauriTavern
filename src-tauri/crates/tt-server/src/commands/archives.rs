@@ -87,8 +87,14 @@ pub(super) async fn dispatch(
         }
         "export_user_backup_archive" => {
             let handle: String = a.required("handle")?;
-            let include_secrets: bool = a.default("include_secrets")?;
-            let archive = service.export_user_backup(handle, include_secrets).await?;
+            let includes_secrets = host
+                .services
+                .secret_service
+                .read_settings()
+                .allow_keys_exposure;
+            let archive = service
+                .export_user_backup(handle, includes_secrets)
+                .await?;
             let url = host
                 .downloads
                 .register(
@@ -97,7 +103,11 @@ pub(super) async fn dispatch(
                     browser,
                 )
                 .await?;
-            json(json!({ "url": url, "file_name": archive.file_name }))
+            json(json!({
+                "url": url,
+                "file_name": archive.file_name,
+                "includes_secrets": includes_secrets,
+            }))
         }
         _ => Err(unsupported(command)),
     }

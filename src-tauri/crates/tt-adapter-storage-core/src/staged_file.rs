@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use std::io::Write;
+use async_trait::async_trait;
 use tokio::fs;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 use tt_domain::errors::DomainError;
+use tt_ports::byte_reader::ByteReader;
 
 static FILE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> = OnceLock::new();
 
@@ -114,12 +117,41 @@ pub async fn finish(path: &Path, expected_size: u64) -> Result<u64, DomainError>
     .map_err(|error| DomainError::InternalError(format!("Staged finish task failed: {error}")))?
 }
 
+pub async fn open(path: &Path) -> Result<Box<dyn ByteReader>, DomainError> {
+    let file = fs::File::open(path).await.map_err(|error| {
+        DomainError::file_io("Open staged file", path.display().to_string(), error)
+    })?;
+    Ok(Box::new(StagedFileReader {
+        file,
+        path: path.to_owned(),
+    }))
+}
+
+struct StagedFileReader {
+    file: fs::File,
+    path: PathBuf,
+}
+
+#[async_trait]
+impl ByteReader for StagedFileReader {
+    async fn read(&mut self, buffer: &mut [u8]) -> Result<usize, DomainError> {
+        self.file.read(buffer).await.map_err(|error| {
+            DomainError::file_io("Read staged file", self.path.display().to_string(), error)
+        })
+    }
+}
+
 pub async fn discard(path: &Path) -> Result<(), DomainError> {
     let receiver = file_lock(path).await?;
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
         let _guard = receiver.blocking_lock();
-        match std::fs::remove_file(&path) {
+        let removed = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(error) => Err(error),
+        };
+        match removed {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(DomainError::file_io(

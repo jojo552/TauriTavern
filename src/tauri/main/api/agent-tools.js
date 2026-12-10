@@ -1,5 +1,6 @@
 // @ts-check
 
+import { extractErrorText } from '../../../scripts/util/command-error-utils.js';
 import { createChannel, onHostSessionReset } from '../../../tauri-bridge.js';
 import { encodeBytesToBase64 } from '../binary-utils.js';
 
@@ -63,7 +64,7 @@ export function createAgentToolsApi({ safeInvoke, channelFactory = createChannel
                     // Classify local serialization failure before attempting the one result submission.
                     JSON.stringify(result);
                 } catch (error) {
-                    result = { kind: 'error', message: error instanceof Error ? error.message : String(error) };
+                    result = { kind: 'error', message: extractErrorText(error) };
                 }
                 try {
                     if (!pending.has(requestId)) return;

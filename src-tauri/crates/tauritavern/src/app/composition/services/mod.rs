@@ -4,7 +4,11 @@ mod sync;
 use std::path::Path;
 use std::sync::Arc;
 
-use tt_adapter_provider_http::HttpChatCompletionRepository;
+use tt_adapter_http::GitHubUpdateRepository;
+use tt_adapter_observability::llm_api_logs::{
+    LoggingChatCompletionRepository, LoggingTextCompletionRepository,
+};
+use tt_adapter_provider_http::{HttpChatCompletionRepository, HttpTextCompletionRepository};
 use tt_adapter_storage_core::DataDirectory;
 use tt_adapter_workspace_shell::WorkspaceShellEngine;
 use tt_application::services::update_service::UpdateService;
@@ -13,8 +17,6 @@ use tt_runtime::{HostDependencies, RuntimeConfig};
 
 use super::HostEnvironment;
 use crate::app::{AppServices, StartupProfile};
-use tt_adapter_http::GitHubUpdateRepository;
-use tt_adapter_observability::llm_api_logs::LoggingChatCompletionRepository;
 
 pub(super) async fn build(
     environment: &HostEnvironment,
@@ -38,7 +40,13 @@ pub(super) async fn build(
             Arc::new(HttpChatCompletionRepository::new(http_client_pool.clone())),
             environment.llm_api_log_store.clone(),
         )),
+        text_completion_repository: Arc::new(LoggingTextCompletionRepository::new(
+            Arc::new(HttpTextCompletionRepository::new(http_client_pool.clone())),
+            environment.llm_api_log_store.clone(),
+        )),
+        horde_client_agent: crate::product::HORDE_CLIENT_AGENT,
         generation_background_runtime: environment.generation_background_runtime.clone(),
+        local_model_download_events: environment.local_model_download_events.clone(),
         workspace_shell: Arc::new(WorkspaceShellEngine),
         extension_tools: environment.agent_extension_tools.clone(),
     };

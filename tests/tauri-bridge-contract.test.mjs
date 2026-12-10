@@ -26,11 +26,7 @@ global.window = {
 
 // Import the bridge under test
 const tauriBridgePath = path.join(REPO_ROOT, 'src/tauri-bridge.js');
-const {
-    updateTauriTavernSettings,
-    openDialog,
-    setDataRoot,
-} = await import(pathToFileURL(tauriBridgePath).href);
+const { updateTauriTavernSettings } = await import(pathToFileURL(tauriBridgePath).href);
 
 test('updateTauriTavernSettings contract validation', async (t) => {
     await t.test('accepts valid plain object', async () => {
@@ -57,35 +53,6 @@ test('updateTauriTavernSettings contract validation', async (t) => {
         );
     });
 });
-
-test('openDialog contract validation', async (t) => {
-    await t.test('accepts valid plain object options', async () => {
-        lastInvokedCommand = null;
-        lastInvokedArgs = null;
-        const options = { title: 'Choose File' };
-        await openDialog(options);
-        assert.equal(lastInvokedCommand, 'plugin:dialog|open');
-        assert.deepEqual(lastInvokedArgs.options, options);
-    });
-
-    await t.test('normalizes omitted options to empty object', async () => {
-        lastInvokedCommand = null;
-        lastInvokedArgs = null;
-        await openDialog();
-        assert.equal(lastInvokedCommand, 'plugin:dialog|open');
-        assert.deepEqual(lastInvokedArgs.options, {});
-    });
-
-    await t.test('rejects null', async () => {
-        await assert.rejects(
-            openDialog(null),
-            /Invalid dialog options: expected an object/
-        );
-    });
-
-
-});
-
 for (const authenticationLost of [false, true]) {
 test(`browser recovery stays silent; ${authenticationLost ? 'expired login offers a separate page without discarding content' : 'protocol failure only reports its error'}`, async () => {
     const { getCsrfToken, waitUntilWebConnected, invoke } = await import(pathToFileURL(tauriBridgePath).href + `?authenticationLost=${authenticationLost}`);
@@ -144,9 +111,9 @@ test(`browser recovery stays silent; ${authenticationLost ? 'expired login offer
         const agent = createAgentRunRuntimeApi({ safeInvoke: invoke });
         assert.deepEqual(await agent.readWorkspaceBytes({ runId: 'run-images', path: 'tool-results/screenshot.png' }), Uint8Array.of(137, 80, 78, 71));
         const { installLayoutApi } = await import('../src/tauri/main/api/layout.js');
-        globalThis.window.__TAURITAVERN__ = { invoke: { safeInvoke: invoke } };
-        installLayoutApi();
-        await assert.rejects(globalThis.window.__TAURITAVERN__.api.layout.capture(), error =>
+        const api = {};
+        installLayoutApi(api, { safeInvoke: invoke });
+        await assert.rejects(api.layout.capture(), error =>
             error.Unsupported === 'Native viewport capture is unavailable in an HTTP host');
         assert.equal(commands.filter(command => command === 'capture_content_viewport').length, 1, 'unsupported capture is not retried or replaced with fake pixels');
 
@@ -199,31 +166,3 @@ test(`browser recovery stays silent; ${authenticationLost ? 'expired login offer
     }
 });
 }
-
-test('setDataRoot contract validation', async (t) => {
-    await t.test('accepts valid non-empty path string', async () => {
-        lastInvokedCommand = null;
-        lastInvokedArgs = null;
-        await setDataRoot('/valid/path');
-        assert.equal(lastInvokedCommand, 'set_data_root');
-        assert.equal(lastInvokedArgs.data_root, '/valid/path');
-    });
-
-    await t.test('rejects whitespace-only string', async () => {
-        await assert.rejects(
-            setDataRoot('   '),
-            /Invalid data root path/
-        );
-    });
-
-    await t.test('rejects non-string values', async () => {
-        await assert.rejects(
-            setDataRoot(42),
-            /Invalid data root path/
-        );
-        await assert.rejects(
-            setDataRoot(null),
-            /Invalid data root path/
-        );
-    });
-});

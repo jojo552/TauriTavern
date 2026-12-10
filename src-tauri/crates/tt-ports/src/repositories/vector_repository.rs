@@ -2,27 +2,44 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use tt_contracts::vector::LocalModelDownloadEvent;
 use tt_domain::errors::DomainError;
+use tt_domain::models::siliconflow::SiliconFlowEndpoint;
+use tt_domain::models::vertex_ai::VertexAiConnection;
+use tt_domain::models::workers_ai::WorkersAiAccount;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LocalEmbeddingModel {
     #[default]
     Qwen3Embedding06B,
+    HarrierOss270M,
+    BekkoA8M,
 }
 
 impl LocalEmbeddingModel {
-    pub const SUPPORTED: [Self; 1] = [Self::Qwen3Embedding06B];
+    pub const SUPPORTED: [Self; 3] = [
+        Self::Qwen3Embedding06B,
+        Self::HarrierOss270M,
+        Self::BekkoA8M,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::Qwen3Embedding06B => "Qwen/Qwen3-Embedding-0.6B",
+            Self::HarrierOss270M => "microsoft/harrier-oss-v1-270m",
+            Self::BekkoA8M => "hotchpotch/bekko-embedding-v1-a8m",
         }
     }
 
     pub const fn profile(self) -> &'static str {
         match self {
-            Self::Qwen3Embedding06B => "Qwen/Qwen3-Embedding-0.6B|f32-v1|max=8192|query-prompt-v1",
+            Self::Qwen3Embedding06B => "Qwen/Qwen3-Embedding-0.6B|f16-v1|max=8192|query-prompt-v1",
+            Self::HarrierOss270M => {
+                "microsoft/harrier-oss-v1-270m|bf16-v1|max=8192|query-prompt-v1"
+            }
+            Self::BekkoA8M => "hotchpotch/bekko-embedding-v1-a8m|f32-v1|max=8192",
         }
     }
 
@@ -127,8 +144,7 @@ pub enum RemoteEmbeddingProtocol {
     },
     VertexAi {
         model: String,
-        region: String,
-        auth: VertexEmbeddingAuth,
+        connection: VertexAiConnection,
     },
     Ollama {
         base_url: String,
@@ -150,14 +166,21 @@ pub enum RemoteEmbeddingProtocol {
     },
 }
 
-#[derive(Clone)]
-pub enum VertexEmbeddingAuth {
-    Express {
+pub enum RemoteEmbeddingCatalog {
+    OpenRouter,
+    NanoGpt {
         api_key: String,
-        project_id: Option<String>,
     },
-    ServiceAccount {
-        json: String,
+    Chutes {
+        api_key: String,
+    },
+    SiliconFlow {
+        api_key: String,
+        endpoint: SiliconFlowEndpoint,
+    },
+    WorkersAi {
+        api_key: String,
+        account: WorkersAiAccount,
     },
 }
 
@@ -167,11 +190,19 @@ pub trait RemoteEmbeddingRepository: Send + Sync {
         &self,
         request: RemoteEmbeddingRequest,
     ) -> Result<RemoteEmbeddingBatch, DomainError>;
+
+    /// Entries keep the shape SillyTavern's embedding model routes return.
+    async fn list_models(&self, catalog: RemoteEmbeddingCatalog)
+    -> Result<Vec<Value>, DomainError>;
 }
 
 #[async_trait]
 pub trait LocalEmbeddingRepository: Send + Sync {
     async fn embed(&self, request: LocalEmbeddingRequest) -> Result<Vec<Vec<f32>>, DomainError>;
+}
+
+pub trait LocalModelDownloadEventPublisher: Send + Sync {
+    fn publish_local_model_download(&self, event: LocalModelDownloadEvent);
 }
 
 #[cfg(test)]

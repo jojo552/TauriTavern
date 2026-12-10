@@ -43,12 +43,6 @@ pub async fn dispatch(
         ),
         "create_settings_snapshot" => json(services.settings_service.create_snapshot().await?),
         "get_settings_snapshots" => json(services.settings_service.get_snapshots().await?),
-        "load_settings_snapshot" => json(
-            services
-                .settings_service
-                .load_snapshot(&a.required::<String>("name")?)
-                .await?,
-        ),
         "restore_settings_snapshot" => json(
             services
                 .settings_service
@@ -86,25 +80,7 @@ pub async fn dispatch(
                 .delete_user(&a.required::<String>("id")?)
                 .await?,
         ),
-        "get_user_directory" => json(
-            services
-                .user_directory_service
-                .get_user_directory(&a.required::<String>("handle")?)
-                .await?,
-        ),
-        "ensure_user_directories_exist" => json(
-            services
-                .user_directory_service
-                .ensure_user_directories_exist(&a.required::<String>("handle")?)
-                .await?,
-        ),
-        "ensure_default_user_directories_exist" => json(
-            services
-                .user_directory_service
-                .ensure_default_user_directories_exist()
-                .await?,
-        ),
-        _ if characters::handles(command) => characters::dispatch(services, command, &a).await,
+        _ if characters::handles(command) => characters::dispatch(host, services, command, &a).await,
         _ if chats::handles(command) => chats::dispatch(services, command, &a).await,
         _ if configuration::handles(command) => {
             configuration::dispatch(services, command, &a).await

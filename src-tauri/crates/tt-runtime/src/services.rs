@@ -3,9 +3,10 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 use crate::{CoreServices, HostDependencies, RuntimeConfig};
-use tt_adapter_http::HttpExternalImportDownloader;
+use tt_adapter_external_import::{HttpExternalImportDownloader, SiteImportContentResolver};
 use tt_adapter_mcp::RmcpMcpGateway;
 use tt_adapter_storage_core::file_system::DataDirectory;
+use tt_adapter_storage_userdata::PngCharacterCardEmbedder;
 use tt_adapter_triviumdb::TriviumDatabaseBackend;
 use tt_application::services::asset_service::AssetService;
 use tt_application::services::avatar_service::AvatarService;
@@ -16,12 +17,17 @@ use tt_application::services::chat_completion_service::ChatCompletionService;
 use tt_application::services::chat_history_coordinator::ChatHistoryCoordinator;
 use tt_application::services::chat_service::ChatService;
 use tt_application::services::content_service::ContentService;
+use tt_application::services::cors_proxy_service::CorsProxyService;
 use tt_application::services::database_service::DatabaseService;
 use tt_application::services::extension_service::ExtensionService;
 use tt_application::services::extension_store_service::ExtensionStoreService;
-use tt_application::services::external_import_service::ExternalImportDownloader;
+use tt_application::services::external_import_service::{
+    ExternalImportDownloader, ImportSourceAccessService,
+};
+use tt_application::services::generation_runtime::GenerationRuntime;
 use tt_application::services::group_chat_service::GroupChatService;
 use tt_application::services::group_service::GroupService;
+use tt_application::services::horde_service::HordeService;
 use tt_application::services::image_metadata_service::ImageMetadataService;
 use tt_application::services::llm_connection_service::LlmConnectionService;
 use tt_application::services::mcp_service::McpService;
@@ -34,11 +40,11 @@ use tt_application::services::settings_service::{RequestProxyRuntime, SettingsSe
 use tt_application::services::skill_service::SkillService;
 use tt_application::services::sprite_service::SpriteService;
 use tt_application::services::stable_diffusion_service::StableDiffusionService;
+use tt_application::services::text_completion_service::TextCompletionService;
 use tt_application::services::theme_service::ThemeService;
 use tt_application::services::tokenization_service::TokenizationService;
 use tt_application::services::translate_service::TranslateService;
 use tt_application::services::tts_service::TtsService;
-use tt_application::services::user_directory_service::UserDirectoryService;
 use tt_application::services::user_endpoint_access_service::UserEndpointAccessService;
 use tt_application::services::user_service::UserService;
 use tt_application::services::vector_service::VectorService;
@@ -64,6 +70,12 @@ pub(crate) async fn build(
     let content_service = Arc::new(ContentService::new(
         repositories.content_repository.clone(),
         external_import_downloader.clone(),
+        Arc::new(SiteImportContentResolver::new(
+            external_import_downloader.clone(),
+        )),
+        Arc::new(PngCharacterCardEmbedder::new(Arc::new(
+            tt_adapter_media::MediaAvatarImageProcessor,
+        ))),
     ));
     let asset_service = Arc::new(AssetService::new(
         repositories.asset_repository.clone(),
@@ -107,18 +119,38 @@ pub(crate) async fn build(
         )
         .await,
     );
+    let import_source_access_service = Arc::new(
+        ImportSourceAccessService::initialize(repositories.import_source_grant_repository.clone())
+            .await,
+    );
     let mcp_gateway = Arc::new(RmcpMcpGateway::new(http_client_pool));
     let mcp_service = Arc::new(McpService::new(
         repositories.mcp_server_repository.clone(),
         mcp_gateway,
+        tauritavern_settings.allow_keys_exposure,
     ));
-    let generation_background_runtime = dependencies.generation_background_runtime;
+    let generation_runtime = Arc::new(GenerationRuntime::new(
+        dependencies.generation_background_runtime,
+        tauritavern_settings.generation_notifications_enabled,
+    ));
     let chat_completion_service = Arc::new(ChatCompletionService::new(
         repositories.chat_completion_repository.clone(),
         repositories.secret_repository.clone(),
         repositories.settings_repository.clone(),
         repositories.prompt_cache_repository.clone(),
-        generation_background_runtime,
+        generation_runtime.clone(),
+        ios_policy.clone(),
+    ));
+    let text_completion_service = Arc::new(TextCompletionService::new(
+        repositories.text_completion_repository.clone(),
+        repositories.secret_repository.clone(),
+        generation_runtime.clone(),
+        ios_policy.clone(),
+    ));
+    let horde_service = Arc::new(HordeService::new(
+        repositories.horde_repository.clone(),
+        repositories.secret_repository.clone(),
+        generation_runtime.clone(),
         ios_policy.clone(),
     ));
     let provider_metadata_service = Arc::new(ProviderMetadataService::new(
@@ -128,6 +160,9 @@ pub(crate) async fn build(
     ));
     let searxng_search_service = Arc::new(SearxngSearchService::new(
         repositories.searxng_search_repository.clone(),
+    ));
+    let cors_proxy_service = Arc::new(CorsProxyService::new(
+        repositories.cors_proxy_repository.clone(),
     ));
     let vector_service = Arc::new(VectorService::new(
         repositories.vector_repository.clone(),
@@ -209,9 +244,7 @@ pub(crate) async fn build(
         repositories.settings_repository.clone(),
         request_proxy_runtime,
         repositories.chat_backup_runtime.clone(),
-    ));
-    let user_directory_service = Arc::new(UserDirectoryService::new(
-        repositories.user_directory_repository.clone(),
+        generation_runtime.clone(),
     ));
     let data_change_reconciler = Arc::new(ServiceCacheReconciler {
         character_service: character_service.clone(),
@@ -234,7 +267,6 @@ pub(crate) async fn build(
         chat_commit_service,
         user_service,
         settings_service,
-        user_directory_service,
         secret_service,
         skill_service,
         sprite_service,
@@ -256,12 +288,17 @@ pub(crate) async fn build(
         agent_run_retention_automation_service: agent_services
             .agent_run_retention_automation_service,
         agent_runtime_service: agent_services.agent_runtime_service,
+        generation_runtime,
         chat_completion_service,
+        text_completion_service,
+        horde_service,
         llm_connection_service,
         user_endpoint_access_service,
+        import_source_access_service,
         mcp_service,
         provider_metadata_service,
         searxng_search_service,
+        cors_proxy_service,
         vector_service,
         tokenization_service,
         stable_diffusion_service,

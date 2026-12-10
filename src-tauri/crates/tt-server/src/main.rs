@@ -22,24 +22,51 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use tt_adapter_http::HttpClientPool;
-use tt_adapter_media::{FilesystemHostResourceStore, FilesystemUserMediaStore};
+use tt_adapter_media::{
+    FilesystemHostResourceStore, FilesystemUserFileStore, FilesystemUserMediaStore,
+};
 use tt_adapter_observability::devtools::BackendLogStore;
-use tt_adapter_observability::llm_api_logs::{LlmApiLogStore, LoggingChatCompletionRepository};
-use tt_adapter_provider_http::HttpChatCompletionRepository;
+use tt_adapter_observability::llm_api_logs::{
+    LlmApiLogStore, LoggingChatCompletionRepository, LoggingTextCompletionRepository,
+};
+use tt_adapter_provider_http::{HttpChatCompletionRepository, HttpTextCompletionRepository};
 use tt_adapter_storage_core::{
     bundled_resources::DirectoryBundledResources, commit_stage::PageGeneration,
     load_tauritavern_settings_blocking,
 };
 use tt_adapter_workspace_shell::WorkspaceShellEngine;
 use tt_application::services::{
-    bundled_template_service::BundledTemplateService, host_resource_service::HostResourceService,
+    bundled_template_service::BundledTemplateService,
+    external_import_service::parse_external_import_url, host_resource_service::HostResourceService,
+    user_file_service::UserFileService, user_grants::UserGrants,
     user_media_service::UserMediaService,
 };
+use tt_contracts::vector::LocalModelDownloadEvent;
 use tt_domain::{
     ios_policy::{IosPolicyScope, resolve_ios_policy_activation_report},
+    models::endpoint_url::{http_origin, parse_user_http_endpoint},
     models::settings::TauriTavernSettings,
 };
+use tt_ports::repositories::vector_repository::LocalModelDownloadEventPublisher;
 use tt_runtime::{HostDependencies, RuntimeConfig};
+
+const HORDE_CLIENT_AGENT: &str = concat!(
+    "TauriTavern:",
+    env!("CARGO_PKG_VERSION"),
+    ":https://github.com/Darkatse/TauriTavern"
+);
+
+struct ServerLocalModelDownloadEvents {
+    security: Arc<security::Security>,
+}
+
+impl LocalModelDownloadEventPublisher for ServerLocalModelDownloadEvents {
+    fn publish_local_model_download(&self, event: LocalModelDownloadEvent) {
+        for bus in self.security.active_page_buses() {
+            let _ = bus.emit("vector:local_model_download", &event);
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(version, about = "TauriTavern native Rust HTTP/browser host")]
@@ -70,6 +97,9 @@ struct Options {
     /// Trusted operator approval of user-configured upstream endpoints. Never exposed to JS.
     #[arg(long = "allow-endpoint")]
     allowed_endpoints: Vec<String>,
+    /// Trusted operator approval of external import source origins. Never exposed to JS.
+    #[arg(long = "allow-import-source")]
+    allowed_import_sources: Vec<String>,
 }
 
 #[tokio::main]
@@ -170,10 +200,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Arc::new(HttpChatCompletionRepository::new(http_clients.clone())),
                     llm_api_logs.clone(),
                 )),
+                text_completion_repository: Arc::new(LoggingTextCompletionRepository::new(
+                    Arc::new(HttpTextCompletionRepository::new(http_clients.clone())),
+                    llm_api_logs.clone(),
+                )),
+                horde_client_agent: HORDE_CLIENT_AGENT,
                 http_client_pool: http_clients.clone(),
                 page_generation: Arc::new(PageGeneration::default()),
                 bundled_resources: bundled_resources.clone(),
                 generation_background_runtime: None,
+                local_model_download_events: Arc::new(ServerLocalModelDownloadEvents {
+                    security: security.clone(),
+                }),
                 workspace_shell: Arc::new(WorkspaceShellEngine),
                 extension_tools: extension_tools.clone(),
             },
@@ -182,11 +220,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     for endpoint in options.allowed_endpoints {
         // Operator approval replaces the native confirmation dialog; JS can never add grants.
-        let endpoint = tt_domain::models::endpoint_url::parse_user_http_endpoint(&endpoint)?;
-        services
-            .user_endpoint_access_service
-            .grant(endpoint.to_string())
-            .await;
+        let endpoint = parse_user_http_endpoint(&endpoint)?;
+        let origin = http_origin(&endpoint)?;
+        services.user_endpoint_access_service.grant(&origin).await;
+    }
+    for source in options.allowed_import_sources {
+        let source = parse_external_import_url(&source)?;
+        let origin = http_origin(&source)?;
+        services.import_source_access_service.grant(&origin).await;
     }
     services
         .content_service
@@ -215,7 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(tt_application::services::data_archive_service::DataArchiveJobRegistry::new()),
             tokio::runtime::Handle::current(),
             Arc::new(tt_adapter_archive::FileDataArchiveExecutor {
-                prepare_personas: tt_adapter_media::persona_cards::migrate_personas,
+                prepare_user_data: tt_runtime::prepare_imported_user_data,
                 read_personas: tt_adapter_media::persona_cards::read_personas,
             }),
             Arc::new(tt_adapter_archive::FileDataArchiveGateway::new(
@@ -249,6 +290,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         templates: Arc::new(BundledTemplateService::new(bundled_resources)),
         media: Arc::new(UserMediaService::new(Arc::new(
             FilesystemUserMediaStore::from_data_root(&data_root),
+        ))),
+        user_files: Arc::new(UserFileService::new(Arc::new(
+            FilesystemUserFileStore::from_data_root(&data_root),
         ))),
         host_resources: Arc::new(HostResourceService::new(
             startup_settings.avatar_persona_original_images_enabled,

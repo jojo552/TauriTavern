@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use tt_domain::errors::DomainError;
+use tt_domain::models::endpoint_url::HostLabel;
 
 #[derive(Debug, Clone)]
 pub struct GrokOutputFormat {
@@ -31,11 +32,11 @@ pub struct MinimaxGenerateRequest {
 pub enum AzureTtsRequest {
     List {
         api_key: String,
-        region: String,
+        region: HostLabel,
     },
     Generate {
         api_key: String,
-        region: String,
+        region: HostLabel,
         text: String,
         voice: String,
     },
@@ -55,6 +56,7 @@ pub enum GoogleGeminiTtsRequest {
         voice: String,
         model: String,
         base_url: String,
+        user_configured_endpoint: bool,
         api_key: String,
     },
 }
@@ -139,6 +141,7 @@ pub struct VolcengineTtsRequest {
     pub app_id: String,
     pub access_key: String,
     pub provider_endpoint: String,
+    pub user_configured_endpoint: bool,
     pub resource_id: String,
     pub text: String,
     pub voice_speaker: String,

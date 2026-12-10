@@ -31,13 +31,15 @@ use tt_adapter_extension::tools::AgentExtensionTools;
 use tt_adapter_observability::devtools::{BACKEND_LOG_EVENT, BackendLogStore};
 use tt_adapter_observability::llm_api_logs::{LLM_API_LOG_EVENT, LlmApiLogStore};
 use tt_application::dto::agent_dto::{AgentRunLiveUpdateDto, AgentSubscribeRunLiveProjectionDto};
-use tt_application::dto::settings_dto::UpdateTauriTavernSettingsDto;
+use tt_application::dto::cors_proxy_dto::CorsProxyRequestDto;
+use tt_application::dto::settings_dto::{RequestProxySettingsDto, UpdateTauriTavernSettingsDto};
 use tt_application::services::agent_runtime_service::AgentRunLivePresenter;
 use tt_application::services::bootstrap_metadata::read_bootstrap_metadata;
 use tt_application::services::bundled_template_service::BundledTemplateService;
 use tt_application::services::host_resource_service::{
     HostResourceDeliveryCapabilities, HostResourceService,
 };
+use tt_application::services::user_file_service::UserFileService;
 use tt_application::services::user_media_service::{
     ListUserImagesInput, UploadUserImageInput, UserMediaService,
 };
@@ -46,6 +48,7 @@ use tt_contracts::extension_tools::{
     SetExtensionToolEnabledDto,
 };
 use tt_domain::ios_policy::IosPolicyActivationReport;
+use tt_domain::models::settings::RequestProxySettings;
 use tt_ports::extension_tools::ExtensionToolEventSink;
 use tt_runtime::CoreServices;
 
@@ -73,6 +76,7 @@ pub struct Host {
     pub ios_policy: IosPolicyActivationReport,
     pub templates: Arc<BundledTemplateService>,
     pub media: Arc<UserMediaService>,
+    pub user_files: Arc<UserFileService>,
     pub host_resources: Arc<HostResourceService>,
     pub static_files: ServeDir,
     pub files: HostFiles,
@@ -689,6 +693,9 @@ async fn raw_invoke(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<ResourceReply, CommandError> {
+    if command == "send_cors_proxy_request" {
+        return send_cors_proxy_request(host, session, headers, body).await;
+    }
     if let Some(value) = session
         .page
         .resources
@@ -705,6 +712,96 @@ async fn raw_invoke(
     Err(CommandError::BadRequest(format!(
         "Command {command} does not accept a raw body in the browser host"
     )))
+}
+
+const CORS_PROXY_REQUEST_HEADER: &str = "cors-proxy-request";
+const CORS_PROXY_READ_CHUNK_BYTES: usize = 64 * 1024;
+const STAGED_FILE_READ_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct CorsProxyRequestMetadata {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CorsProxyResponseDto {
+    status: u16,
+    status_text: &'static str,
+    headers: Vec<(String, String)>,
+    rid: Option<u32>,
+}
+
+async fn send_cors_proxy_request(
+    host: &Host,
+    session: &Session,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<ResourceReply, CommandError> {
+    let invalid = || CommandError::BadRequest(format!("Invalid {CORS_PROXY_REQUEST_HEADER} header"));
+    let encoded = headers
+        .get(CORS_PROXY_REQUEST_HEADER)
+        .ok_or_else(|| {
+            CommandError::BadRequest(format!("Missing {CORS_PROXY_REQUEST_HEADER} header"))
+        })?
+        .to_str()
+        .map_err(|_| invalid())?;
+    let json_text = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    let metadata: CorsProxyRequestMetadata =
+        serde_json::from_str(&json_text).map_err(|_| invalid())?;
+    let request_headers = metadata
+        .headers
+        .into_iter()
+        .map(|(name, value)| {
+            let value = value
+                .chars()
+                .map(|ch| u8::try_from(ch).ok())
+                .collect::<Option<Vec<u8>>>()
+                .ok_or_else(|| {
+                    CommandError::BadRequest(format!("Header {name} is not a ByteString"))
+                })?;
+            Ok((name, value))
+        })
+        .collect::<Result<_, CommandError>>()?;
+    let dto = CorsProxyRequestDto {
+        method: metadata.method,
+        url: metadata.url,
+        headers: request_headers,
+        body: body.to_vec(),
+    };
+    let service = &host.services.cors_proxy_service;
+    let proxy_request = service.prepare_request(dto)?;
+    crate::ai::ensure_endpoint_granted(&host.services, Some(&proxy_request.url)).await?;
+    let response = service.send(proxy_request).await?;
+    let rid = response
+        .body
+        .map(|reader| {
+            session
+                .page
+                .resources
+                .add_reader(reader, CORS_PROXY_READ_CHUNK_BYTES)
+        })
+        .transpose()?;
+    let payload = CorsProxyResponseDto {
+        status: response.status,
+        status_text: StatusCode::from_u16(response.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .unwrap_or_default(),
+        headers: response
+            .headers
+            .into_iter()
+            .map(|(name, value)| (name, value.into_iter().map(char::from).collect()))
+            .collect(),
+        rid,
+    };
+    serde_json::to_value(payload)
+        .map(ResourceReply::Json)
+        .map_err(|error| CommandError::InternalServerError(error.to_string()))
 }
 
 async fn dispatch(
@@ -801,10 +898,25 @@ async fn page_command(
                     .resolve(owner, &dto.request_id, dto.result),
             )
         }
-        "subscribe_agent_run_live_projection" => {
+        "open_staged_file" => {
+            let path: String = arg(args, "path")?;
+            let reader = host.files.open_staged_file(&path).await?;
+            let rid = session
+                .page
+                .resources
+                .add_reader(reader, STAGED_FILE_READ_CHUNK_BYTES)?;
+            to_json(rid)
+        }
+        "open_agent_run_live_projection" => {
             let dto: AgentSubscribeRunLiveProjectionDto = arg(args, "dto")?;
+            let rid = session.page.resources.add_live_projection(dto.run_id)?;
+            to_json(rid)
+        }
+        "stream_agent_run_live_projection" => {
+            let rid: u32 = arg(args, "rid")?;
             let channel = session.page.bus.channel(args, "channel")?;
-            stream_live_projection(host, &dto.run_id, &channel).await?;
+            let handle = session.page.resources.live_projection(rid)?;
+            stream_live_projection(host, &handle.run_id, &handle.closed, &channel).await?;
             to_json(())
         }
         // Same commands as the native host. Enabling is per page and idempotent; entries go to
@@ -843,13 +955,17 @@ async fn page_command(
     }
 }
 
-/// Mirrors the native command: the invoke stays pending until the run's projection ends, the page
-/// goes away, or delivery fails; the channel ends when this returns.
+/// Mirrors the native command: the invoke stays pending until the run's projection ends, the
+/// resource is closed, the page goes away, or delivery fails; the channel ends when this returns.
 async fn stream_live_projection(
     host: &Host,
     run_id: &str,
+    resource_closed: &tokio_util::sync::CancellationToken,
     channel: &PageChannel,
 ) -> Result<(), CommandError> {
+    if resource_closed.is_cancelled() {
+        return Ok(());
+    }
     let Some(mut receiver) = host
         .services
         .agent_runtime_service
@@ -871,6 +987,7 @@ async fn stream_live_projection(
     loop {
         tokio::select! {
             changed = receiver.changed() => if changed.is_err() { return Ok(()) },
+            _ = resource_closed.cancelled() => return Ok(()),
             _ = closed.cancelled() => return Ok(()),
         }
         let updates = presenter.updates(&receiver.borrow_and_update())?;
@@ -917,6 +1034,15 @@ async fn host_command(
                 .await
                 .map_err(|error| llm_log_error(id, error))?;
             to_json(preview)
+        }
+        "devlog_get_llm_api_log_view" => {
+            let id: u64 = arg(args, "id")?;
+            let view = host
+                .llm_api_logs
+                .get_view(id)
+                .await
+                .map_err(|error| llm_log_error(id, error))?;
+            to_json(view)
         }
         "devlog_get_llm_api_log_raw" => {
             let id: u64 = arg(args, "id")?;
@@ -987,6 +1113,29 @@ async fn host_command(
                     .notify_settings_changed();
             }
             to_json(settings)
+        }
+        "set_keys_exposure" => {
+            let allowed: bool = arg(args, "allowed")?;
+            if allowed {
+                return Err(CommandError::Unauthorized(
+                    "Enabling secret exposure requires native confirmation and is not available in the browser host"
+                        .into(),
+                ));
+            }
+            services.settings_service.set_keys_exposure(false).await?;
+            to_json(())
+        }
+        "set_request_proxy" => {
+            let settings: RequestProxySettingsDto = arg(args, "settings")?;
+            let proxy = RequestProxySettings::from(settings);
+            if proxy.enabled {
+                return Err(CommandError::Unauthorized(
+                    "Enabling a request proxy requires native confirmation and is not available in the browser host"
+                        .into(),
+                ));
+            }
+            services.settings_service.set_request_proxy(proxy).await?;
+            to_json(())
         }
         "read_frontend_template" => to_json(host.templates.read_frontend_template(&arg::<
             String,

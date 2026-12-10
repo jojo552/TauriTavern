@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use tt_domain::errors::DomainError;
+use tt_domain::json_document::JsonDocument;
 use tt_ports::bundled_resources::BundledResources;
 use tt_ports::bundled_template::BundledTemplateStore;
 
@@ -162,6 +163,24 @@ pub async fn read_resource_json<T: DeserializeOwned>(
     let bytes = read_resource_bytes(resources, relative_path).await?;
     let text = decode_resource_text(relative_path, bytes)?;
     serde_json::from_str(&text).map_err(|error| {
+        tracing::error!(
+            "Failed to parse JSON resource {:?}: {}",
+            relative_path,
+            error
+        );
+        DomainError::InvalidData(format!(
+            "Invalid JSON resource '{}': {}",
+            relative_path, error
+        ))
+    })
+}
+
+pub async fn read_resource_document(
+    resources: Arc<dyn BundledResources>,
+    relative_path: &str,
+) -> Result<JsonDocument, DomainError> {
+    let bytes = read_resource_bytes(resources, relative_path).await?;
+    JsonDocument::parse(&bytes).map_err(|error| {
         tracing::error!(
             "Failed to parse JSON resource {:?}: {}",
             relative_path,

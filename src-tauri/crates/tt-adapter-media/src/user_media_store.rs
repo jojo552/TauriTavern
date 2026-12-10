@@ -4,21 +4,18 @@ use std::time::UNIX_EPOCH;
 use async_trait::async_trait;
 use tokio::fs;
 
-use tt_domain::errors::DomainError;
 use tt_domain::models::user_directory::UserDirectory;
 use tt_ports::user_media::{UserMediaEntry, UserMediaStore, UserMediaStoreError};
 
 #[derive(Debug, Clone)]
 pub struct FilesystemUserMediaStore {
     user_images_dir: PathBuf,
-    user_files: crate::user_files::FilesystemUserFiles,
 }
 
 impl FilesystemUserMediaStore {
     pub fn from_data_root(data_root: impl AsRef<Path>) -> Self {
         Self {
             user_images_dir: UserDirectory::default_user(data_root.as_ref()).user_images,
-            user_files: crate::user_files::FilesystemUserFiles::new(data_root.as_ref()),
         }
     }
 
@@ -29,22 +26,6 @@ impl FilesystemUserMediaStore {
 
 #[async_trait]
 impl UserMediaStore for FilesystemUserMediaStore {
-    async fn write_user_file(
-        &self,
-        relative_path: &Path,
-        bytes: Vec<u8>,
-    ) -> Result<(), DomainError> {
-        self.user_files.write(relative_path, &bytes).await
-    }
-
-    async fn delete_user_file(&self, relative_path: &Path) -> Result<(), DomainError> {
-        self.user_files.delete(relative_path).await
-    }
-
-    async fn user_file_exists(&self, relative_path: &Path) -> Result<bool, DomainError> {
-        self.user_files.exists(relative_path).await
-    }
-
     async fn write_file(
         &self,
         relative_path: &Path,
@@ -178,29 +159,10 @@ mod tests {
     use super::*;
     use tt_ports::user_media::UserMediaStore;
 
-    struct TempDirGuard {
-        path: PathBuf,
-    }
-
-    impl TempDirGuard {
-        fn new(test_name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("tauritavern-{test_name}-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).expect("create temp dir");
-            Self { path }
-        }
-    }
-
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
     #[tokio::test]
     async fn filesystem_store_writes_lists_and_deletes_media() {
-        let temp = TempDirGuard::new("user-media-store");
-        let store = FilesystemUserMediaStore::from_data_root(&temp.path);
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let store = FilesystemUserMediaStore::from_data_root(temp.path());
         let relative = PathBuf::from("gallery").join("photo.png");
 
         store
