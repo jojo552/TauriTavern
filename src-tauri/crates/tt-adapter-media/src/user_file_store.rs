@@ -60,7 +60,10 @@ impl FilesystemUserFileStore {
                 Ok(_) => {}
                 Err(error)
                     if !create
-                        && matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                        && matches!(
+                            error.kind(),
+                            ErrorKind::NotFound | ErrorKind::NotADirectory
+                        ) => {}
                 Err(error) => {
                     return Err(DomainError::InternalError(format!(
                         "Failed to inspect user files directory {}: {error}",
@@ -284,8 +287,11 @@ mod tests {
         let store = FilesystemUserFileStore::from_data_root(root.path());
         store.walk_root(true).await.expect("root");
         let files_root = root.path().join("default-user/user/files");
-        std::os::unix::fs::symlink(outside.path().join("notes.txt"), files_root.join("notes.txt"))
-            .expect("file link");
+        std::os::unix::fs::symlink(
+            outside.path().join("notes.txt"),
+            files_root.join("notes.txt"),
+        )
+        .expect("file link");
         std::os::unix::fs::symlink(outside.path(), files_root.join("linked"))
             .expect("directory link");
         for relative in [Path::new("notes.txt"), Path::new("linked/notes.txt")] {

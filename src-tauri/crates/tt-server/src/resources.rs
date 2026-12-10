@@ -153,7 +153,10 @@ impl SessionResources {
         })))
     }
 
-    pub(crate) fn live_projection(&self, rid: u32) -> Result<Arc<LiveProjectionHandle>, CommandError> {
+    pub(crate) fn live_projection(
+        &self,
+        rid: u32,
+    ) -> Result<Arc<LiveProjectionHandle>, CommandError> {
         match self.lock()?.resources.get(&rid) {
             Some(Resource::LiveProjection(handle)) => Ok(handle.clone()),
             _ => Err(CommandError::BadRequest(format!(
@@ -364,9 +367,9 @@ impl SessionResources {
                     .read_workspace_bytes(a.get("dto")?)
                     .await?,
             ),
-            "list_world_info" => ResourceReply::Bytes(
-                services.world_info_service.list_world_info().await?.bytes,
-            ),
+            "list_world_info" => {
+                ResourceReply::Bytes(services.world_info_service.list_world_info().await?.bytes)
+            }
             "get_world_info" => {
                 let dto: GetWorldInfoDto = a.get("dto")?;
                 ResourceReply::Bytes(

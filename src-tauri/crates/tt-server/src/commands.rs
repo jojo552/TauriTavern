@@ -80,7 +80,9 @@ pub async fn dispatch(
                 .delete_user(&a.required::<String>("id")?)
                 .await?,
         ),
-        _ if characters::handles(command) => characters::dispatch(host, services, command, &a).await,
+        _ if characters::handles(command) => {
+            characters::dispatch(host, services, command, &a).await
+        }
         _ if chats::handles(command) => chats::dispatch(services, command, &a).await,
         _ if configuration::handles(command) => {
             configuration::dispatch(services, command, &a).await

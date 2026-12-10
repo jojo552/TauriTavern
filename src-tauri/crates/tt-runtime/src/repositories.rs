@@ -20,8 +20,8 @@ use tt_adapter_storage_core::{
     FileLlmConnectionRepository, FileMcpServerRepository, FilePresetRepository,
     FilePromptCacheRepository, FileQuickReplyRepository, FileSecretRepository,
     FileSettingsRepository, FileThemeRepository, FileUserRepository,
-    validate_user_settings_blocking,
     chat_directory_identity::new_shared_chat_alias_store_for_user_dir,
+    validate_user_settings_blocking,
 };
 use tt_adapter_storage_userdata::FileAgentProfileRepository;
 use tt_adapter_storage_userdata::FileAgentRepository;
@@ -139,12 +139,11 @@ pub async fn settings_repository(
     page_generation: Arc<PageGeneration>,
     max_commit_frame_bytes: u64,
 ) -> Result<Arc<FileSettingsRepository>, DomainError> {
-    let default_user_settings =
-        tt_adapter_storage_core::bundled_resources::read_resource_document(
-            bundled_resources,
-            "default/content/settings.json",
-        )
-        .await?;
+    let default_user_settings = tt_adapter_storage_core::bundled_resources::read_resource_document(
+        bundled_resources,
+        "default/content/settings.json",
+    )
+    .await?;
     Ok(Arc::new(FileSettingsRepository::new(
         data_directory.settings().to_path_buf(),
         default_user_settings,

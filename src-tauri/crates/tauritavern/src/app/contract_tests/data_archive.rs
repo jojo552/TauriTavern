@@ -1,8 +1,8 @@
 use std::io::Write;
 
-use tt_runtime::prepare_imported_user_data;
 use tt_adapter_archive::FileDataArchiveExecutor;
 use tt_ports::data_archive::{DataArchiveExecutor, ImportArchiveExecutionRequest};
+use tt_runtime::prepare_imported_user_data;
 
 #[test]
 fn an_archive_whose_settings_cannot_be_split_leaves_the_target_as_it_was() {

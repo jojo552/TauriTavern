@@ -740,7 +740,8 @@ async fn send_cors_proxy_request(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<ResourceReply, CommandError> {
-    let invalid = || CommandError::BadRequest(format!("Invalid {CORS_PROXY_REQUEST_HEADER} header"));
+    let invalid =
+        || CommandError::BadRequest(format!("Invalid {CORS_PROXY_REQUEST_HEADER} header"));
     let encoded = headers
         .get(CORS_PROXY_REQUEST_HEADER)
         .ok_or_else(|| {

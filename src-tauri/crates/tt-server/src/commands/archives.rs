@@ -92,9 +92,7 @@ pub(super) async fn dispatch(
                 .secret_service
                 .read_settings()
                 .allow_keys_exposure;
-            let archive = service
-                .export_user_backup(handle, includes_secrets)
-                .await?;
+            let archive = service.export_user_backup(handle, includes_secrets).await?;
             let url = host
                 .downloads
                 .register(

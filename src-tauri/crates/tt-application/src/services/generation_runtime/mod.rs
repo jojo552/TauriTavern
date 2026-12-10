@@ -12,9 +12,7 @@ use tt_ports::generation_background::{
 };
 use tt_ports::generation_stream::{GenerationCancelReceiver, GenerationStreamSender};
 
-use crate::dto::generation_stream_dto::{
-    GenerationStreamReadResultDto, GenerationStreamStatusDto,
-};
+use crate::dto::generation_stream_dto::{GenerationStreamReadResultDto, GenerationStreamStatusDto};
 use crate::errors::ApplicationError;
 use crate::services::request_cancellation::CancellationRegistry;
 pub use crate::services::request_cancellation::RegisteredRequest;

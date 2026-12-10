@@ -600,7 +600,10 @@ impl BrowserAiJobs {
         }
         if job.stream {
             // Shared close signals cancellation only while running, not for a terminal stream.
-            services.generation_runtime.close_stream(&job.server_id).await;
+            services
+                .generation_runtime
+                .close_stream(&job.server_id)
+                .await;
         } else if cancel {
             services.generation_runtime.cancel_request(&job.server_id);
         }
