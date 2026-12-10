@@ -105,7 +105,11 @@ test('quick-reply settings failures reject activation without retrying or using 
         expect(QuickReplySet.list.length).toBe(0);
 
         setResponse(() => new window.Response('{broken', { headers: { 'Content-Type': 'application/json' } }));
-        await expect(feature.init()).rejects.toThrow(window.SyntaxError);
+        // Chromium rejects Response.json() with SyntaxError; WebKit rejects with a SyntaxError DOMException.
+        await expect(feature.init()).rejects.toSatisfy(
+            error => error instanceof window.SyntaxError
+                || (error instanceof window.DOMException && error.name === 'SyntaxError'),
+        );
         expect(settingsReads(), 'A parse failure is not silently retried').toBe(2);
 
         main.primeQuickReplyPresetsSnapshot([{ name: 'Malformed', version: 1 }]);

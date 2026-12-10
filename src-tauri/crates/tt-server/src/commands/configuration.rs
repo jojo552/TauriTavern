@@ -131,12 +131,12 @@ pub(super) async fn dispatch(
         }
         "save_quick_reply_set" => json(
             s.quick_reply_service
-                .save_quick_reply_set(a.required("payload")?)
+                .save_quick_reply_set(&a.required::<String>("json")?)
                 .await?,
         ),
         "delete_quick_reply_set" => json(
             s.quick_reply_service
-                .delete_quick_reply_set(a.required("payload")?)
+                .delete_quick_reply_set(&a.required::<String>("name")?)
                 .await?,
         ),
         "get_extensions" => json(s.extension_service.get_extensions().await?),

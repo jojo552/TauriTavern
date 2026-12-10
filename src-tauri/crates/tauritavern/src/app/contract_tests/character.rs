@@ -917,11 +917,18 @@ async fn character_card_writes_keep_the_order_of_keys_rust_does_not_own() {
     let merged = r#"{"zeta":1,"alpha":{"b":1,"a":2,"c":3},"mid":[{"y":1,"x":2}],"added":true}"#;
     assert_eq!(stored("Alice").await, both(merged));
 
+    let skills = SkillService::new(Arc::new(FileSkillRepository::new(
+        root.join("skills"),
+        root.join("builtin-skills"),
+    )));
     service
-        .rename_character(RenameCharacterDto {
-            old_name: "Alice".to_string(),
-            new_name: "Bob".to_string(),
-        })
+        .rename_character(
+            RenameCharacterDto {
+                old_name: "Alice".to_string(),
+                new_name: "Bob".to_string(),
+            },
+            &skills,
+        )
         .await
         .expect("rename character");
     assert_eq!(stored("Bob").await, both(merged));

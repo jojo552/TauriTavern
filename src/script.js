@@ -4751,10 +4751,12 @@ class StreamingProcessor {
         if (autoSwipe && !this.browserJobId) {
             return await swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: chat.length - 1 });
         }
-        await saveChatConditional(this.type === 'impersonate'
-            ? CHAT_COMMIT_REASON.MUTATION
-            : CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
-        await acknowledgeBrowserChatCompletion(this.browserJobId);
+        await commitAndAcknowledgeBrowserChatCompletion(
+            this.browserJobId,
+            this.type === 'impersonate'
+                ? CHAT_COMMIT_REASON.MUTATION
+                : CHAT_COMMIT_REASON.GENERATION_CHECKPOINT,
+        );
         if (autoSwipe) {
             return await swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: chat.length - 1 });
         }
@@ -6828,8 +6830,7 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
                             ToolManager.showToolCallError(invocationResult.errors);
                         }
                         if (browserJobId) {
-                            await saveChatConditional(CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
-                            await acknowledgeBrowserChatCompletion(browserJobId);
+                            await commitAndAcknowledgeBrowserChatCompletion(browserJobId, CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
                         }
                         unblockGeneration(type);
                         streamingProcessor = null;
@@ -6839,7 +6840,10 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
                     streamingProcessor = null;
                     depth = depth + 1;
                     try {
-                        await ToolManager.saveFunctionToolTurn(invocationResult.invocations, toolTurnOwner, reasoningContent);
+                        const committed = await ToolManager.saveFunctionToolTurn(invocationResult.invocations, toolTurnOwner, reasoningContent);
+                        if (browserJobId && !committed) {
+                            throw new Error('Chat write was not committed: integrity overwrite was declined');
+                        }
                         await acknowledgeBrowserChatCompletion(browserJobId);
                     } finally {
                         clearPendingToolCalls(toolTurnOwner);
@@ -6995,8 +6999,7 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
                         ToolManager.showToolCallError(invocationResult.errors);
                     }
                     if (data.browserJobId) {
-                        await saveChatConditional(CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
-                        await acknowledgeBrowserChatCompletion(data.browserJobId);
+                        await commitAndAcknowledgeBrowserChatCompletion(data.browserJobId, CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
                     }
                     unblockGeneration(type);
                     return;
@@ -7004,7 +7007,10 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
 
                 depth = depth + 1;
                 try {
-                    await ToolManager.saveFunctionToolTurn(invocationResult.invocations, toolTurnOwner, toolReasoning);
+                    const committed = await ToolManager.saveFunctionToolTurn(invocationResult.invocations, toolTurnOwner, toolReasoning);
+                    if (data.browserJobId && !committed) {
+                        throw new Error('Chat write was not committed: integrity overwrite was declined');
+                    }
                     await acknowledgeBrowserChatCompletion(data.browserJobId);
                 } finally {
                     clearPendingToolCalls(toolTurnOwner);
@@ -7024,8 +7030,7 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
         const isAborted = abortController && abortController.signal.aborted;
         if (!isAborted && power_user.auto_swipe && generatedTextFiltered(getMessage)) {
             if (data.browserJobId) {
-                await saveChatConditional(CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
-                await acknowledgeBrowserChatCompletion(data.browserJobId);
+                await commitAndAcknowledgeBrowserChatCompletion(data.browserJobId, CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
             }
             is_send_press = false;
             return await swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: chat.length - 1 });
@@ -7033,10 +7038,12 @@ async function GenerateInternal(type, { automatic_trigger, force_name2, quiet_pr
 
         console.debug('Chat save called by /Generate');
         markBrowserChatCompletionMessage(chat.at(-1), data.browserJobId);
-        await saveChatConditional(isImpersonate
-            ? CHAT_COMMIT_REASON.MUTATION
-            : CHAT_COMMIT_REASON.GENERATION_CHECKPOINT);
-        await acknowledgeBrowserChatCompletion(data.browserJobId);
+        await commitAndAcknowledgeBrowserChatCompletion(
+            data.browserJobId,
+            isImpersonate
+                ? CHAT_COMMIT_REASON.MUTATION
+                : CHAT_COMMIT_REASON.GENERATION_CHECKPOINT,
+        );
         unblockGeneration(type);
         streamingProcessor = null;
 
@@ -9212,6 +9219,7 @@ async function confirmChatIntegrityOverwrite() {
 export async function runChatSave({ save, recover, title }) {
     try {
         await save();
+        return true;
     } catch (error) {
         if (error?.code !== 'integrity' || !recover) {
             console.error(error);
@@ -9220,9 +9228,9 @@ export async function runChatSave({ save, recover, title }) {
         }
         if (await confirmChatIntegrityOverwrite()) {
             await recover();
-        } else {
-            throw new Error('Chat write was not committed: integrity overwrite was declined');
+            return true;
         }
+        return false;
     }
 }
 
@@ -9267,7 +9275,7 @@ async function saveChatUnsafe({ chatName, withMetadata, mesId, force = false, ch
     };
     const payload = [chatHeader, ...trimmedChat];
 
-    await runChatSave({
+    return await runChatSave({
         title: t`Chat could not be saved`,
         save: () => saveCharacterChatPayload({
             characterName: characters[this_chid].name,
@@ -11434,7 +11442,16 @@ export async function saveChatConditional(commitReason = CHAT_COMMIT_REASON.MUTA
         cloneFromActive: false,
     }));
 
-    await Promise.all([savePromise, postSavePromise, saveTokenCache()]);
+    const [committed] = await Promise.all([savePromise, postSavePromise, saveTokenCache()]);
+    return committed !== false;
+}
+
+async function commitAndAcknowledgeBrowserChatCompletion(jobId, commitReason = CHAT_COMMIT_REASON.GENERATION_CHECKPOINT) {
+    const committed = await saveChatConditional(commitReason);
+    if (jobId && !committed) {
+        throw new Error('Chat write was not committed: integrity overwrite was declined');
+    }
+    await acknowledgeBrowserChatCompletion(jobId);
 }
 
 /**

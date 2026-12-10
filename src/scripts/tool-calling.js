@@ -1104,7 +1104,7 @@ export class ToolManager {
             }));
         });
         await eventSource.emit(event_types.TOOL_CALLS_RENDERED, invocations);
-        await saveChatConditional();
+        return await saveChatConditional();
     }
 
     /**

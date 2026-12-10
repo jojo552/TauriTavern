@@ -266,7 +266,8 @@ async fn payload_reads_preserve_raw_records_and_reject_truncated_sources() {
 
 #[tokio::test]
 async fn jsonl_reads_return_the_opened_file_bytes_across_atomic_replacement() {
-    let (repository, root) = setup_repository().await;
+    let temp = tempfile::tempdir().expect("create temp dir");
+    let repository = setup_repository(temp.path()).await;
     let source = "\u{feff}{\"chat_metadata\":{}}\r\n{\"mes\":\"旧\"}\n";
     let target = character_target("alice", "raw");
     commit_payload_bytes(&repository, target.clone(), source.as_bytes(), true)
@@ -293,5 +294,4 @@ async fn jsonl_reads_return_the_opened_file_bytes_across_atomic_replacement() {
             .await,
         Err(DomainError::NotFound(_))
     ));
-    cleanup_repository(repository, root).await;
 }

@@ -29,15 +29,16 @@ async fn install_linked_skill(service: &SkillService, scope: SkillScope, kind: &
 
 #[tokio::test]
 async fn character_rename_and_delete_follow_stored_skill_identity() {
-    let root = temp_root("character-linked-skill-lifecycle");
-    let service = character_service(&root).await;
+    let temp = tempfile::tempdir().expect("create temp dir");
+    let root = temp.path();
+    let service = character_service(root).await;
     let skills = SkillService::new(Arc::new(FileSkillRepository::new(
         root.join("skills"),
         root.join("builtin-skills"),
     )));
     for name in ["Source", "Taken"] {
         service
-            .create_character(create_character(name, None))
+            .create_character(create_character(name, json!({})))
             .await
             .expect("create character");
     }
@@ -96,23 +97,21 @@ async fn character_rename_and_delete_follow_stored_skill_identity() {
             .is_empty()
     );
     assert!(service.get_character("Taken").await.is_ok());
-    fs::remove_dir_all(root).await.unwrap();
 }
 
 #[tokio::test]
 async fn preset_delete_cleans_canonical_api_link_and_retains_other_sources() {
-    let root = temp_root("preset-linked-skill-lifecycle");
+    let temp = tempfile::tempdir().expect("create temp dir");
+    let root = temp.path();
     let repository = Arc::new(TestPresetRepository::default());
     let service = PresetService::new(repository.clone());
     let skills = SkillService::new(Arc::new(FileSkillRepository::new(
         root.join("skills"),
         root.join("builtin-skills"),
     )));
+    let kobold = PresetType::from_api_id("koboldhorde").expect("koboldhorde alias");
     for name in ["Linked", "Other"] {
-        service
-            .save_preset_data(name.into(), "koboldhorde", json!({}))
-            .await
-            .unwrap();
+        service.save_preset(name, &kobold, "{}").await.unwrap();
         install_linked_skill(
             &skills,
             SkillScope::Preset {
@@ -136,21 +135,21 @@ async fn preset_delete_cleans_canonical_api_link_and_retains_other_sources() {
     let installed = skills.list_skills(SkillScopeFilter::All).await.unwrap();
     assert_eq!(installed.len(), 1);
     assert_eq!(installed[0].source_refs[0].id, "preset:kobold:Other");
-    fs::remove_dir_all(root).await.unwrap();
 }
 
 #[tokio::test]
 async fn linked_skill_failure_preserves_character_success_but_fails_preset_delete() {
-    let root = temp_root("linked-skill-post-commit-failure");
-    let characters = character_service(&root).await;
+    let temp = tempfile::tempdir().expect("create temp dir");
+    let root = temp.path();
+    let characters = character_service(root).await;
     characters
-        .create_character(create_character("Source", None))
+        .create_character(create_character("Source", json!({})))
         .await
         .unwrap();
     let repository = Arc::new(TestPresetRepository::default());
     let presets = PresetService::new(repository.clone());
     presets
-        .save_preset_data("Linked".into(), "openai", json!({}))
+        .save_preset("Linked", &PresetType::OpenAI, "{}")
         .await
         .unwrap();
     let skill_root = root.join("skills");
@@ -202,5 +201,4 @@ async fn linked_skill_failure_preserves_character_success_but_fails_preset_delet
             .await
             .unwrap()
     );
-    fs::remove_dir_all(root).await.unwrap();
 }

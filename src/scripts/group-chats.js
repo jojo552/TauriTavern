@@ -735,7 +735,7 @@ async function saveGroupChatUnsafe(groupId, shouldSaveGroup, force = false, comm
         user_name: 'unused',
         character_name: 'unused',
     };
-    await runChatSave({
+    return await runChatSave({
         title: t`Group Chat could not be saved`,
         save: async () => {
             await saveGroupChatPayload({ id: chatId, payload: [chatHeader, ...chat], force, commitReason });
