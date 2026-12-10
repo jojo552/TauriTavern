@@ -245,13 +245,13 @@ impl GenerationRuntime {
         });
         let mut received_bytes = 0_u64;
 
+        let mut close_on_host_cancel = false;
         let result = loop {
             let chunk = tokio::select! {
                 biased;
                 () = host_cancel.cancelled() => {
                     generation_task.abort();
-                    // The host may have closed before registration; remove that late session too.
-                    self.streams.close(&stream_id).await;
+                    close_on_host_cancel = true;
                     break Err(DomainError::generation_cancelled_by_user().into());
                 }
                 Ok(_) = lifecycle_cancel.wait_for(|cancelled| *cancelled) => {
@@ -292,6 +292,10 @@ impl GenerationRuntime {
                 }
             }
         };
+        if close_on_host_cancel {
+            // The host may have closed before registration; remove that late session too.
+            self.streams.close(&stream_id).await;
+        }
 
         clean_up_if_interrupted(&result, on_interrupt).await;
         let outcome = background_outcome(&result);
